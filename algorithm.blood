@@ -1,0 +1,56 @@
+/// How the limit moves. An algorithm sees one closed window and answers with a [[Step]].
+namespace pricolici
+
+/// Limits are kept in 1/65536ths, so that slow growth isn't rounded away.
+priv const LIMIT_UNIT: u64 = 65_536
+
+/// Everything an algorithm may look at.
+@derive(Copy, Eq, Show)
+priv struct Closed {
+    /// The limit now, in 1/65536ths.
+    limit: u64,
+    busy: bool,
+    results: u64,
+    fresh_overloads: u64,
+    /// This window's mean latency.
+    recent_ns: Option<u64>,
+    /// In 1/64ths of a nanosecond.
+    baseline: u64,
+}
+
+/// The next limit, before it is held to the configured range.
+@derive(Copy, Eq, Show)
+priv enum Step {
+    Stay,
+    /// Move to this limit, in 1/65536ths.
+    To(u64),
+    /// Move to this limit because of overloads. Work already in flight won't cause another cut.
+    Cut(u64),
+}
+
+priv fn next_step(a: Algorithm, w: Closed) -> Step {
+    match a {
+        .Fixed => .Stay
+        .Aimd(c) => {
+            if is_overloaded(w, c.overload) { return cut(w, c.overload) }
+            if w.busy { .To(w.limit + LIMIT_UNIT) } else { .Stay }
+        }
+        .Gradient(c) => {
+            if is_overloaded(w, c.overload) { return cut(w, c.overload) }
+            let recent_ns = w.recent_ns ?? { return .Stay }
+            if !w.busy { return .Stay }
+            // In thousandths, from a half to one: how far latency is above what is tolerated.
+            let slope = std.num.clamp(c.tolerance * w.baseline / (recent_ns * BASELINE_UNIT), 500, 1000)
+            let target = w.limit * slope / 1000 + c.headroom * LIMIT_UNIT
+            .To((w.limit * (1000 - c.smoothing) + target * c.smoothing) / 1000)
+        }
+    }
+}
+
+/// Whether enough of the window's results were overloads. Saturated counts can only say yes.
+priv fn is_overloaded(w: Closed, c: OverloadConfig) -> bool {
+    w.fresh_overloads > 0
+        && std.u64.saturating_mul(w.fresh_overloads, 1000) >= std.u64.saturating_mul(w.results, c.threshold)
+}
+
+priv fn cut(w: Closed, c: OverloadConfig) -> Step { .Cut(w.limit * c.keep / 1000) }

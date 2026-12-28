@@ -8,13 +8,24 @@ pub struct Snapshot {
     pub limit: u64,
     /// Permits that are out, over all priorities.
     pub in_flight: u64,
+    /// The mean latency of the last window that measured any.
+    pub recent_ns: Option<u64>,
+    /// The long-term average latency.
+    pub baseline_ns: Option<u64>,
     priv by_priority: [u64; 4],
     priv sheds: [[u64; 4]; 3],
 }
 
 /// The limiter's current state.
 pub fn Limiter.snapshot(l: Limiter) -> Snapshot {
-    Snapshot { limit: l.limit, in_flight: total(l.in_flight), by_priority: l.in_flight, sheds: l.sheds }
+    Snapshot {
+        limit: slots_of(l),
+        in_flight: total(l.in_flight),
+        recent_ns: l.latency.recent_ns,
+        baseline_ns: baseline_ns(l.latency),
+        by_priority: l.in_flight,
+        sheds: l.sheds,
+    }
 }
 
 /// Permits of one priority that are out.

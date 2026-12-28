@@ -152,6 +152,28 @@ test "bad configs are refused" {
     let full = Shares { critical: 250, high: 250, normal: 250, low: 250 }
     assert refused(Config { shares: full, ..fixed(0, 8) }) is .None
     assert refused(Config { shares: Shares { low: 251, ..full }, ..fixed(0, 8) }) == .Some(.SharesTooLarge)
+    let w = WindowConfig {}
+    for window in [
+        WindowConfig { window_ns: 0, ..w }, WindowConfig { window_max_ns: w.window_ns - 1, ..w },
+        WindowConfig { min_samples: 0, ..w }, WindowConfig { baseline_windows: 0, ..w },
+        WindowConfig { baseline_windows: 1_000_001, ..w },
+    ] {
+        assert refused(Config { window, ..fixed(0, 8) }) == .Some(.Window)
+    }
+    let over = OverloadConfig {}
+    let g = GradientConfig {}
+    let bad: Vec<Algorithm> = [
+        .Aimd(AimdConfig { overload: OverloadConfig { threshold: 0, ..over } }),
+        .Aimd(AimdConfig { overload: OverloadConfig { keep: 1000, ..over } }),
+        .Gradient(GradientConfig { overload: OverloadConfig { keep: 0, ..over }, ..g }),
+        .Gradient(GradientConfig { tolerance: 999, ..g }),
+        .Gradient(GradientConfig { tolerance: std.u64.MAX, ..g }),
+        .Gradient(GradientConfig { smoothing: 0, ..g }),
+        .Gradient(GradientConfig { headroom: 1001, ..g }),
+    ]
+    for algorithm in bad {
+        assert refused(Config { algorithm, ..fixed(0, 8) }) == .Some(.Algorithm)
+    }
     let huge = Shares { critical: std.u64.MAX, high: std.u64.MAX, normal: 1, low: 1 }
     assert refused(Config { shares: huge, ..fixed(0, 8) }) == .Some(.SharesTooLarge)
 }

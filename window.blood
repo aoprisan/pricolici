@@ -1,0 +1,109 @@
+/// Time, and what the limiter learns from finished work.
+namespace pricolici
+
+/// Longer latencies count as this long: one hour. It bounds the arithmetic below.
+priv const LATENCY_CEILING: u64 = 3_600_000_000_000
+
+/// The baseline is kept in 1/64ths of a nanosecond, so that slow averaging isn't rounded away.
+priv const BASELINE_UNIT: u64 = 64
+
+/// The latest time accepted, or `None` before the first call.
+@derive(Copy, Eq, Show)
+priv struct Clock { last_ns: Option<u64> }
+
+/// Moves to `now_ns` and returns how much time passed. It is never negative.
+///
+/// A step back within `slack_ns` is callers arriving out of order, so the later time stands. A longer
+/// one means that the later time was wrong, or that the clock was reset, so start again from here.
+priv fn advance(mut c: Clock, now_ns: u64, slack_ns: u64) -> u64 {
+    let last = c.last_ns ?? now_ns
+    if now_ns < last {
+        if last - now_ns > slack_ns { c.last_ns = .Some(now_ns) }
+        return 0
+    }
+    c.last_ns = .Some(now_ns)
+    now_ns - last
+}
+
+/// Results gathered since the last window closed. Counts and the sum saturate.
+@derive(Copy, Eq, Show)
+priv struct Window {
+    /// Time since the first result, so that an idle spell doesn't use the window up.
+    elapsed_ns: u64 = 0,
+    /// Successes and overloads.
+    results: u64 = 0,
+    overloads: u64 = 0,
+    /// Overloads of work that started after the last cut.
+    fresh_overloads: u64 = 0,
+    /// Successes whose latency could be measured.
+    samples: u64 = 0,
+    latency_sum_ns: u64 = 0,
+    /// The most work in flight at once.
+    peak: u64 = 0,
+    /// Whether the limit or the shares turned a request away.
+    shed: bool = false,
+}
+
+priv fn pass_time(mut w: Window, elapsed_ns: u64) {
+    if w.results > 0 { w.elapsed_ns = std.u64.saturating_add(w.elapsed_ns, elapsed_ns) }
+}
+
+priv fn is_due(w: Window, c: WindowConfig) -> bool {
+    (w.results >= c.min_samples && w.elapsed_ns >= c.window_ns)
+        || (w.results > 0 && w.elapsed_ns >= c.window_max_ns)
+}
+
+priv fn add_success(mut w: Window, started_ns: u64, now_ns: u64) {
+    w.results = std.u64.saturating_add(w.results, 1)
+    // The clock stood still or went back, so there is nothing to measure.
+    if now_ns <= started_ns { return }
+    w.samples = std.u64.saturating_add(w.samples, 1)
+    let latency = std.num.min(now_ns - started_ns, LATENCY_CEILING)
+    w.latency_sum_ns = std.u64.saturating_add(w.latency_sum_ns, latency)
+}
+
+priv fn add_overload(mut w: Window, fresh: bool) {
+    w.results = std.u64.saturating_add(w.results, 1)
+    w.overloads = std.u64.saturating_add(w.overloads, 1)
+    if fresh { w.fresh_overloads = std.u64.saturating_add(w.fresh_overloads, 1) }
+}
+
+/// Whether the limit was in the way, so that there is a reason to move it.
+priv fn is_busy(w: Window, limit: u64) -> bool { w.shed || w.peak >= limit - limit / 2 }
+
+/// Recent and long-term latency.
+@derive(Copy, Eq, Show)
+priv struct Latency {
+    /// The mean of the last window that had a sample.
+    recent_ns: Option<u64> = .None,
+    /// In 1/64ths of a nanosecond. 0 until there is a sample.
+    baseline: u64 = 0,
+    /// Windows averaged so far, up to `baseline_windows`.
+    windows: u64 = 0,
+}
+
+/// Takes in a closed window, and returns its mean latency if it had a sample.
+///
+/// The baseline is a plain mean while there are few windows, and then an exponential one. It falls by a
+/// further twentieth when it is over twice the recent latency.
+priv fn learn(mut l: Latency, w: Window, baseline_windows: u64) -> Option<u64> {
+    if w.samples == 0 { return .None }
+    let recent_ns = std.num.max(w.latency_sum_ns / w.samples, 1)
+    let recent = recent_ns * BASELINE_UNIT
+    if l.windows < baseline_windows { l.windows += 1 }
+    if recent >= l.baseline {
+        l.baseline += weigh(recent - l.baseline, l.windows, baseline_windows)
+    } else {
+        l.baseline -= weigh(l.baseline - recent, l.windows, baseline_windows)
+        if l.baseline / 2 > recent { l.baseline -= l.baseline / 20 }
+    }
+    l.recent_ns = .Some(recent_ns)
+    .Some(recent_ns)
+}
+
+/// How much of `gap` the baseline closes: 1/n for a mean over n windows, or 2/(N + 1) once that is more.
+priv fn weigh(gap: u64, n: u64, most: u64) -> u64 { std.num.max(gap / n, gap * 2 / (most + 1)) }
+
+priv fn baseline_ns(l: Latency) -> Option<u64> {
+    if l.windows == 0 { .None } else { .Some(l.baseline / BASELINE_UNIT) }
+}

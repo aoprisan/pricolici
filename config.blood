@@ -31,6 +31,50 @@ pub fn Shares.of(s: Shares, p: Priority) -> u64 {
 pub enum Algorithm {
     /// The limit stays at `initial_limit`. The baseline for comparison.
     Fixed,
+    /// Adds one slot after each busy window, and cuts on overload.
+    Aimd(AimdConfig),
+    /// Compares recent latency with the baseline, and also cuts on overload.
+    Gradient(GradientConfig),
+}
+
+/// When overloads cut the limit, and by how much.
+@derive(Copy, Eq, Show)
+pub struct OverloadConfig {
+    /// Cut when at least this many thousandths of a window's results are overloads. 1 to 1000.
+    pub threshold: u64 = 10,
+    /// Keep this many thousandths of the limit after a cut. 1 to 999.
+    pub keep: u64 = 900,
+}
+
+@derive(Copy, Eq, Show)
+pub struct AimdConfig {
+    pub overload: OverloadConfig = OverloadConfig {},
+}
+
+@derive(Copy, Eq, Show)
+pub struct GradientConfig {
+    pub overload: OverloadConfig = OverloadConfig {},
+    /// Latency up to this many thousandths of the baseline is fine. 1000 to 10000.
+    pub tolerance: u64 = 1500,
+    /// How far to move towards each new estimate, in thousandths. 1 to 1000.
+    pub smoothing: u64 = 200,
+    /// Slots to try for beyond each estimate. 1 to 1000.
+    pub headroom: u64 = 4,
+}
+
+/// How results are grouped before the limiter learns from them.
+@derive(Copy, Eq, Show)
+pub struct WindowConfig {
+    /// A window closes after this long, given `min_samples` results. At least 1.
+    pub window_ns: u64 = 100_000_000,
+    /// It closes after this long with any result at all. At least `window_ns`.
+    pub window_max_ns: u64 = 1_000_000_000,
+    /// At least 1.
+    pub min_samples: u64 = 10,
+    /// How many windows the latency baseline averages over. 1 to 1000000.
+    pub baseline_windows: u64 = 600,
+    /// The clock may step back this far without being taken for a reset.
+    pub clock_slack_ns: u64 = 1_000_000_000,
 }
 
 /// Settings for one [[Limiter]].
@@ -46,6 +90,7 @@ pub struct Config {
     /// At most [[LIMIT_CEILING]].
     pub max_limit: u64,
     pub shares: Shares = Shares {},
+    pub window: WindowConfig = WindowConfig {},
 }
 
 /// Why [[Limiter.new]] refused a [[Config]].
@@ -57,6 +102,10 @@ pub enum ConfigError {
     LimitOrder,
     /// The shares add up to more than 1000.
     SharesTooLarge,
+    /// A setting in [[WindowConfig]] is out of range.
+    Window,
+    /// A setting of the algorithm is out of range.
+    Algorithm,
 }
 
 priv fn check_config(c: Config) fails { ConfigError } {
@@ -69,4 +118,20 @@ priv fn check_config(c: Config) fails { ConfigError } {
         if share > left { fail .SharesTooLarge }
         left -= share
     }
+    let w = c.window
+    if w.window_ns == 0 || w.window_max_ns < w.window_ns || w.min_samples == 0 { fail .Window }
+    if !within(w.baseline_windows, 1, 1_000_000) { fail .Window }
+    let ok = match c.algorithm {
+        .Fixed => true
+        .Aimd(a) => overload_ok(a.overload)
+        .Gradient(g) => overload_ok(g.overload)
+            && within(g.tolerance, 1000, 10_000)
+            && within(g.smoothing, 1, 1000)
+            && within(g.headroom, 1, 1000)
+    }
+    if !ok { fail .Algorithm }
 }
+
+priv fn within(x: u64, low: u64, high: u64) -> bool { low <= x && x <= high }
+
+priv fn overload_ok(c: OverloadConfig) -> bool { within(c.threshold, 1, 1000) && within(c.keep, 1, 999) }

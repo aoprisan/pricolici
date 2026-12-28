@@ -73,22 +73,33 @@ priv struct Replay { log: Vec<Act> }
 priv fn wrong() -> Out { Out { n: [std.u64.MAX; 4] } }
 
 priv fn replay(log: [Act]) -> Out {
+    let shifts: Vec<Shift> = []
+    for a in log { shifts.push(.Do(a)) }
+    replay_moving(shifts)
+}
+
+/// Replays the log, moving the limit directly where it says so.
+priv fn replay_moving(log: [Shift]) -> Out {
     let config = Config {
         id: 1, algorithm: .Fixed, initial_limit: LIMIT, min_limit: 4, max_limit: LIMIT,
         shares: Shares { critical: 250, high: 250, normal: 0, low: 0 },
     }
-    let l = Limiter.new(config) catch { ConfigError.LimitRange | ConfigError.LimitOrder | ConfigError.SharesTooLarge => { return wrong() } }
+    let l = match move (try Limiter.new(config)) {
+        .Ok(made) => made
+        .Err(_) => return wrong()
+    }
     // One list of permits for each priority.
     let held = Vec.new_linear<Vec<Permit>>()
     for _ in 0..PRIORITY_COUNT { held.push_linear(Vec.new_linear<Permit>()) }
     let honest = true
     for a in log {
         match a {
-            .Ask(rank) => match move l.acquire(0, Priority.from_rank(rank) ?? .Low) {
+            .Limit(limit) => l.limit = limit * LIMIT_UNIT
+            .Do(.Ask(rank)) => match move l.acquire(0, Priority.from_rank(rank) ?? .Low) {
                 .Granted(permit) => held[rank].push_linear(move permit)
                 .Shed(_) => {}
             }
-            .Return(rank) => match move (try held[rank].pop_linear()) {
+            .Do(.Return(rank)) => match move (try held[rank].pop_linear()) {
                 .Ok(permit) => match move l.release(move permit, 0, .Success) {
                     .Done => {}
                     .Foreign(p) => {
@@ -133,4 +144,89 @@ test "the model notices a pool that is one slot too big" {
     let mutant = verify.spec<Slots, Out, Act>(Slots { pool: 3, ..slots() })
     let proof = mutant.try_explore(.{ name: "admission" }).verdict
     verify.breaks("big_pool", proof, .{}).assert_caught()
+}
+
+/// The same shares while the limit moves between 8 and 4, as cuts and growth do.
+@derive(Copy, Eq, Hash, Show)
+priv struct Moving { out: Out, limit: u64 }
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Shift { Do(Act), Limit(u64) }
+
+@derive(Copy)
+priv struct Cuts {}
+
+/// The admission rule as DESIGN.md states it, with the floors written out by hand.
+priv fn admits(s: Moving, rank: u64) -> bool {
+    let floors: [u64; 4] = if s.limit == 8 { [2, 2, 1, 1] } else { [1, 1, 1, 1] }
+    let n = total(s.out.n)
+    if n >= s.limit { return false }
+    let unused: u64 = 0
+    for i in 0..PRIORITY_COUNT {
+        if i != rank { unused += std.u64.saturating_sub(floors[i], s.out.n[i]) }
+    }
+    s.out.n[rank] < floors[rank] || n + unused < s.limit
+}
+
+impl verify.Model<Moving, Shift> for Cuts {
+    fn init(_m: Self, mut out: Vec<Moving>) { out.push(Moving { out: Out { n: [0; 4] }, limit: 8 }) }
+
+    fn actions(_m: Self, s: Moving, mut out: Vec<Shift>) {
+        for rank in 0..PRIORITY_COUNT {
+            out.push(.Do(.Ask(rank)))
+            if s.out.n[rank] > 0 { out.push(.Do(.Return(rank))) }
+        }
+        out.push(.Limit(12 - s.limit))
+    }
+
+    fn step(_m: Self, s: Moving, a: Shift) -> Option<Moving> {
+        let next = s
+        match a {
+            .Do(.Ask(rank)) => if admits(s, rank) { next.out.n[rank] += 1 }
+            .Do(.Return(rank)) => {
+                if s.out.n[rank] == 0 { return .None }
+                next.out.n[rank] -= 1
+            }
+            .Limit(limit) => next.limit = limit
+        }
+        .Some(next)
+    }
+
+    fn check(_m: Self, s: Moving, mut broken: Vec<verify.FailureId>) {
+        // Over a limit of 4 is fine just after a cut. Over the highest limit never is.
+        if total(s.out.n) > 8 { broken.push(verify.FailureId.invariant("state", .Custom("over_limit"))) }
+    }
+}
+
+impl verify.Named<Shift> for Cuts {
+    fn action_name(_m: Self, a: Shift) -> str {
+        match a {
+            .Do(.Ask(_)) => "ask"
+            .Do(.Return(_)) => "return"
+            .Limit(_) => "limit"
+        }
+    }
+}
+
+priv struct MovingReplay { log: Vec<Shift>, limit: u64 }
+
+impl verify.Sut<Moving, Shift> for MovingReplay {
+    fn reset(mut sut: Self) {
+        sut.log.clear()
+        sut.limit = 8
+    }
+
+    fn apply(mut sut: Self, a: Shift) fails { verify.Refused } {
+        if a is .Limit(limit) { sut.limit = limit }
+        sut.log.push(a)
+    }
+
+    fn observe(sut: Self) -> Moving { Moving { out: replay_moving(sut.log), limit: sut.limit } }
+}
+
+test "admission stays right while the limit is cut and grows, in every reachable state" {
+    let spec = verify.spec<Cuts, Moving, Shift>(Cuts {})
+    let space = spec.explore(.{ name: "cuts" })
+    let sut = MovingReplay { log: [], limit: 8 }
+    spec.conform(space, mut sut, .{ name: "cuts" })
 }

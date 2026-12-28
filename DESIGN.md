@@ -1,8 +1,8 @@
 # Design
 
-Status: Phase 1 is built: permits, the Fixed limiter, priorities and the snapshot. The sections on time,
-windows, adaptive algorithms and modes are still plans. Numbers marked *provisional* are starting points
-that nobody has measured.
+Status: Phases 1 and 2 are built: permits, priorities, the snapshot, windows, and the Fixed, AIMD and
+Gradient algorithms. Modes are still a plan, and so is anything about Shedding. Numbers marked
+*provisional* are starting points that nobody has measured.
 
 ## API
 
@@ -14,7 +14,7 @@ pub enum Outcome { Success, Overload, Ignored }
 pub enum Mode { Normal, Degraded, Shedding }
 pub enum ShedReason { LimitReached, ShareExhausted, ModeShedding }
 
-pub linear struct Permit { priv limiter: u64, priv priority: Priority }
+pub linear struct Permit { /* priv */ }
 pub enum Admit { Granted(Permit), Shed(ShedReason) }
 pub enum Released { Done, Foreign(Permit) }
 
@@ -30,9 +30,7 @@ pub fn Permit.abandon(move p: Permit)          // gives up on a permit, on purpo
 ```
 
 `Snapshot` holds the limit, in-flight count (total and by priority), mode, recent and baseline
-latency, and sheds by reason and priority. Counters saturate. Phase 1 leaves out the mode and latencies,
-and permits don't record their start time yet, because nothing would read them. For the same reason
-`acquire` and `release` ignore `now_ns` and the outcome.
+latency, and sheds by reason and priority. Counters saturate. The mode is left out until Phase 3.
 
 `Config` holds an `id`, the algorithm, the initial, minimum and maximum limit, the shares, the window,
 the mode thresholds and the probe slots. `Limiter.new` rejects a bad one with a `ConfigError`, so no
@@ -67,18 +65,23 @@ can still share a brand.
 Every call takes `now_ns`, and the limiter keeps the latest one it accepted.
 
 - **Standing still:** zero time passes. No dwell time or window elapses.
-- **A small step back**, up to a configured tolerance: zero time passes and the latest time stays.
+- **A small step back**, up to `clock_slack_ns` (*provisional:* one second): zero time passes and
+  the latest time stays.
   Concurrent callers read the clock before they take the lock, so this is normal.
 - **A large step back:** zero time passes and the limiter restarts from the new time. Without this,
   one bogus far-future `now_ns` would freeze time and block recovery from Shedding for good.
 - **Latency** is `now_ns - started_ns`, or no sample if that is zero or negative. The outcome still
-  counts. Long latencies are capped (*provisional:* one hour), which bounds the arithmetic.
+  counts. Latencies are capped at one hour, which bounds the arithmetic.
+
+One bogus far-future `now_ns` can still add an hour to a window's latency. That lifts the baseline until
+it decays again.
 
 ## Numbers
 
 Everything is `u64`; there are no floats. The limit is held in 1/65536ths, so slow growth isn't
 rounded away. Ratios and shares are in thousandths. With the limit capped at 1,000,000 and latency at
-one hour (under 2^42 ns), a latency times a ratio of up to 10,000 thousandths stays under 2^56.
+one hour (under 2^42 ns), nothing overflows. The largest product is the baseline, in 1/64ths of a
+nanosecond, times a tolerance of up to 10,000 thousandths: under 2^62.
 
 ## Priorities and starvation
 
@@ -116,30 +119,65 @@ is shed, `ModeShedding`.
 
 ## Windows
 
-`release` adds to a window, and `acquire` and `release` both close one that is due. It is due after
-`window_ns` with at least `min_samples` results, or after `window_max_ns` with at least one. Only
-`Success` and `Overload` are results, and only `Success` adds a latency, because a timeout's latency is
-the caller's timeout. Shed requests have no permit, so they can't reach a window.
+`release` adds to a window, and `acquire` and `release` both first close one that is due. It is due after
+`window_ns` with at least `min_samples` results, or after `window_max_ns` with at least one
+(*provisional:* 100 ms, 10 and 1 s). Its time starts at its first result, so an idle spell doesn't use it
+up. Only `Success` and `Overload` are results, and only `Success` adds a latency, because a timeout's
+latency is the caller's timeout. Shed requests have no permit, so they can't add a latency.
 
-The limiter keeps the latency estimates, not the algorithm, so modes work with Fixed too.
+The limiter keeps the latency estimates, not the algorithm, so modes will work with Fixed too.
 
-- **Recent:** the mean latency of the last closed window.
-- **Baseline:** a slow moving average of recent. It falls faster when recent is far below it.
+- **Recent:** the mean latency of the last window that had a sample.
+- **Baseline:** the mean of recent over the first windows, and then an exponential average over
+  `baseline_windows` (*provisional:* 600). When it is over twice recent, it also loses a twentieth each
+  window. After latency triples, Gradient tolerates it again after 208 windows: 21 s if they are 100 ms.
+
+A window is **busy** if in-flight reached half the limit, or if anything was shed. The second part is
+needed because one priority can't use the others' reserved slots. With large shares it could never fill
+half the limit, so the limit would never grow. The side effect is that one priority's demand raises the
+limit for all of them.
 
 ## Algorithms
 
-An algorithm sees one closed window (recent, baseline, peak in-flight, overload count) and returns the
-next limit. The limiter clamps it to the configured range.
+An algorithm sees one closed window and answers with one step. The limiter holds it to the configured
+range.
 
 ```blood
-pub trait Adapt { fn next_limit(mut a: Self, limit_fp: u64, w: Window) -> u64 }
+priv enum Step { Stay, To(u64), Cut(u64) }
+priv fn next_step(a: Algorithm, w: Closed) -> Step
 ```
 
-- **Fixed** returns the same limit.
-- **AIMD:** any overload in the window multiplies the limit by 0.9. Otherwise it adds 1, but only if
-  peak in-flight reached half the limit.
-- **Gradient:** `g = clamp(tolerance * baseline / recent, 0.5, 1)`, then the limit moves part of the
-  way to `limit * g + headroom`. It has the same idle rule, and cuts on overload as AIMD does.
+- **Fixed** stays.
+- **AIMD** adds 1 after a busy window.
+- **Gradient:** `g = clamp(tolerance * baseline / recent, 0.5, 1)`. After a busy window, the limit moves a
+  fifth of the way to `limit * g + headroom`. *Provisional:* tolerance 1.5 and headroom 4.
+
+**Overload** is handled the same way by AIMD and Gradient. If at least 1% of a window's results are
+overloads, the limit is multiplied by 0.9, both *provisional*. Two details matter:
+
+- **The threshold.** Without one, a service with many requests and a rare timeout would have an overload
+  in almost every window, and its limit would sink to the minimum.
+- **Only work that started after the last cut counts.** Otherwise requests that outlast a window would
+  cause a cut for every window they end in, all for one episode. Each permit remembers how many cuts there
+  had been.
+
+### Known weakness: Gradient drifts under endless demand
+
+If demand stays above capacity, the limit has no resting place. Raising it builds a queue, the baseline
+learns the queue's latency, and the limit rises again. Measured with ten workers taking 10 ms each, a
+start of 20, and 2000 windows:
+
+| | Last limit |
+|---|---|
+| Callers never time out | 1299 |
+| Callers time out after 100 ms | about 96 |
+
+About 10 would be enough. Netflix's Gradient2 formula drifts too: 913 on the same backend, in a throwaway
+script. So Gradient needs callers with timeouts that report `Overload`, and a sensible `max_limit`. Even
+then it settles near the timeout, not near the healthy latency. A test records this behaviour.
+
+The cause is the requirement that the baseline follows permanent changes: latency from our own queue looks
+the same. See open question 1.
 
 ## Modes
 
@@ -265,8 +303,10 @@ Differences:
 
 - Permits are checked by the compiler, and time is an argument.
 - Gradient2 ignores its `didDrop` argument. Our Gradient cuts on overload.
-- Used on its own, Netflix's AIMD cuts on every drop, so one burst can cut many times. Ours cuts once a
-  window.
+- Used on its own, Netflix's AIMD cuts on every drop, so one burst can cut many times. Ours needs a share
+  of overloads, and cuts once for each round of work.
+- Ours raises the limit once a window, where Netflix's AIMD can do so for every request.
+- A shed counts as being busy.
 - Modes, floors for priorities and probes are part of the limiter. Arithmetic is integer only.
 
 **DAGOR** ("Overload Control for Scaling WeChat Microservices", arXiv 1806.04075; v1, read here, is
@@ -305,5 +345,13 @@ Accepted as proposed at the end of Phase 0.
 5. **Demo:** a second scenario removes workers. It was chosen before any results, and both are reported.
 6. **Fixed in the demo** runs with modes and priorities on, so that only the algorithm differs, plus a
    plain Fixed for reference.
-7. **Queue time:** `release` doesn't accept one yet, though DAGOR found it more reliable than latency.
+
+## Open questions
+
+1. **Drift:** should Gradient test whether latency is its own doing? Every so often it would lower the
+   limit for one window. If latency falls, the queue was ours and the baseline should fall too. If it
+   doesn't, the service really is slower. Netflix's Vegas limit re-measures its baseline now and then,
+   but without lowering the limit. *Proposed: yes, before Phase 3,* because modes will rely on the same
+   baseline. This idea hasn't been tried yet.
+2. **Queue time:** `release` doesn't accept one yet, though DAGOR found it more reliable than latency.
    To be decided before Phase 3.

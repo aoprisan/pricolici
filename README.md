@@ -20,9 +20,9 @@ function that consumes it (`close(move x)`, `send(move x)`), or return it
 So does returning early while holding one, releasing one twice, or making one up. `just refusals`
 [checks each case](refusals).
 
-**Status: Phase 1 of 6.** The limit is fixed for now: nothing adapts yet, and there are no modes or
-demo. [DESIGN.md](DESIGN.md) has the plan. Blood is pre-alpha, and so is this. Evidence for how well it
-works will come from simulation, not production traffic.
+**Status: Phase 2 of 6.** The limit can adapt, but there are no modes or demo yet, and nobody has shown
+that adapting beats a fixed limit. [DESIGN.md](DESIGN.md) has the plan. Blood is
+pre-alpha, and so is this. Evidence for how well it works will come from simulation, not production traffic.
 
 The pricolici is a shapeshifting undead wolf from Romanian folklore; here, a server will change form
 under load.
@@ -50,7 +50,14 @@ let still_out = pricolici.Limiter.close(move limiter)
 
 - Priorities are Critical, High, Normal and Low. Each has reserved slots, so none can be locked out by
   the others. Reserved slots sit idle when their priority has no work.
-- `limiter.snapshot()` gives the limit, the permits out, and what was shed, by reason and priority.
+- `algorithm` is `.Fixed`, `.Aimd(pricolici.AimdConfig {})` or
+  `.Gradient(pricolici.GradientConfig {})`.
+- **Report timeouts as `.Overload`.** If demand stays too high and nothing reports overload, Gradient's
+  limit keeps climbing to `max_limit`. [DESIGN.md](DESIGN.md#known-weakness-gradient-drifts-under-endless-demand)
+  has the numbers.
+- `.Ignored` is for client errors and cancellations. It frees the slot and teaches nothing.
+- `limiter.snapshot()` gives the limit, the permits out, recent and baseline latency, and what was shed, by
+  reason and priority.
 - Give each limiter its own `id`. Two that share one can't tell their permits apart.
 - The core never reads a clock: you pass the time in.
 

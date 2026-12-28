@@ -71,57 +71,134 @@ test "below its floor and below the limit, every priority is admitted" {
     }
 }
 
-test "any sequence of calls keeps the count honest and never traps" {
-    verify.property(seed: 14, trials: 400) { mut t =>
-        let id = t.draw<u64>()
-        let limit = any_limit(mut t)
-        let shares = any_shares(mut t)
-        let config = Config {
-            id, algorithm: .Fixed, initial_limit: limit, min_limit: 4, max_limit: limit, shares
-        }
-        let l = Limiter.new(config) catch { ConfigError.LimitRange | ConfigError.LimitOrder | ConfigError.SharesTooLarge => { return false } }
-        let held = Vec.new_linear<Permit>()
-        let ok = true
-        let asked: u64 = 0
-        let granted: u64 = 0
-        for _ in 0..t.pick(80) {
-            let before = l.snapshot()
-            if t.pick(3) > 0 {
-                asked += 1
-                match move l.acquire(any_time(mut t), any_priority(mut t)) {
-                    .Granted(permit) => {
-                        granted += 1
-                        ok = ok && before.in_flight < limit
-                        held.push_linear(move permit)
-                    }
-                    .Shed(_) => ok = ok && l.snapshot().in_flight == before.in_flight
+priv fn any_overload(mut t: std.Tape) -> OverloadConfig {
+    OverloadConfig { threshold: t.uint_span(1, 1000), keep: t.uint_span(1, 999) }
+}
+
+priv fn any_algorithm(mut t: std.Tape) -> Algorithm {
+    match t.pick(3) {
+        0 => .Fixed
+        1 => .Aimd(AimdConfig { overload: any_overload(mut t) })
+        _ => .Gradient(GradientConfig {
+            overload: any_overload(mut t),
+            tolerance: t.uint_span(1000, 10_000),
+            smoothing: t.uint_span(1, 1000),
+            headroom: t.uint_span(1, 1000),
+        })
+    }
+}
+
+/// Any valid config. Windows are short half the time, so that many of them close.
+priv fn any_config(mut t: std.Tape) -> Config {
+    let max_limit = any_limit(mut t)
+    let min_limit = t.uint_span(4, max_limit)
+    let window_ns = if t.bool() { t.uint_span(1, 50) } else { t.uint_span(1, std.u64.MAX) }
+    Config {
+        id: t.draw<u64>(),
+        algorithm: any_algorithm(mut t),
+        initial_limit: t.uint_span(min_limit, max_limit),
+        min_limit,
+        max_limit,
+        shares: any_shares(mut t),
+        window: WindowConfig {
+            window_ns,
+            window_max_ns: if t.bool() { window_ns } else { t.uint_span(window_ns, std.u64.MAX) },
+            min_samples: t.uint_span(1, 4),
+            baseline_windows: t.uint_span(1, 1_000_000),
+            clock_slack_ns: if t.bool() { 10 } else { t.draw<u64>() },
+        },
+    }
+}
+
+/// One call: ask at a priority, or return the newest permit with an outcome.
+@derive(Copy)
+priv struct Call { now_ns: u64, ask: Option<Priority>, outcome: Outcome }
+
+/// Times that mostly creep forwards from `now_ns`, and sometimes stop, go back or leap.
+priv fn next_time(mut t: std.Tape, now_ns: u64) -> u64 {
+    match t.pick(8) {
+        0 => any_time(mut t)
+        1 => std.u64.saturating_sub(now_ns, t.uint_span(0, 100))
+        2 => now_ns
+        _ => std.u64.saturating_add(now_ns, t.uint_span(1, 100))
+    }
+}
+
+priv fn any_calls(mut t: std.Tape) -> Vec<Call> {
+    let calls: Vec<Call> = []
+    let now_ns = any_time(mut t)
+    for _ in 0..t.pick(120) {
+        now_ns = next_time(mut t, now_ns)
+        calls.push(Call {
+            now_ns,
+            ask: if t.pick(5) < 3 { .Some(any_priority(mut t)) } else { .None },
+            outcome: match t.pick(4) {
+                0 => .Overload
+                1 => .Ignored
+                _ => .Success
+            },
+        })
+    }
+    calls
+}
+
+/// Runs the calls and returns the last snapshot, or `None` if the limiter broke a promise.
+priv fn run(config: Config, calls: [Call]) -> Option<Snapshot> {
+    let l = match move (try Limiter.new(config)) {
+        .Ok(made) => made
+        .Err(_) => return .None
+    }
+    let held = Vec.new_linear<Permit>()
+    let ok = true
+    let asked: u64 = 0
+    let granted: u64 = 0
+    for call in calls {
+        if call.ask is .Some(priority) {
+            asked += 1
+            match move l.acquire(call.now_ns, priority) {
+                .Granted(permit) => {
+                    granted += 1
+                    held.push_linear(move permit)
+                    let s = l.snapshot()
+                    ok = ok && s.in_flight <= s.limit
                 }
-            } else if (try held.pop_linear()) is .Ok(permit) {
-                let outcome: Outcome = match t.pick(3) {
-                    0 => .Success
-                    1 => .Overload
-                    _ => .Ignored
-                }
-                match move l.release(move permit, any_time(mut t), outcome) {
-                    .Done => {}
-                    .Foreign(p) => {
-                        Permit.abandon(move p)
-                        ok = false
-                    }
+                .Shed(_) => {}
+            }
+        } else if (try held.pop_linear()) is .Ok(permit) {
+            match move l.release(move permit, call.now_ns, call.outcome) {
+                .Done => {}
+                .Foreign(p) => {
+                    Permit.abandon(move p)
+                    ok = false
                 }
             }
-            let s = l.snapshot()
-            ok = ok && s.in_flight == held.len() && s.in_flight <= limit && s.limit == limit
         }
         let s = l.snapshot()
-        let shed: u64 = 0
-        for rank in 0..PRIORITY_COUNT {
-            let p = Priority.from_rank(rank) ?? .Low
-            shed += s.sheds_of(.LimitReached, p) + s.sheds_of(.ShareExhausted, p)
-            ok = ok && s.sheds_of(.ModeShedding, p) == 0
-        }
-        ok = ok && asked == granted + shed
-        ok = give_back(mut l, move held) && ok
-        Limiter.close(move l) == 0 && ok
+        ok = ok && s.in_flight == held.len() && within(s.limit, config.min_limit, config.max_limit)
+    }
+    let s = l.snapshot()
+    let shed: u64 = 0
+    for rank in 0..PRIORITY_COUNT {
+        let p = Priority.from_rank(rank) ?? .Low
+        shed += s.sheds_of(.LimitReached, p) + s.sheds_of(.ShareExhausted, p)
+    }
+    ok = ok && asked == granted + shed
+    ok = give_back(mut l, move held) && ok
+    ok = Limiter.close(move l) == 0 && ok
+    if ok { .Some(s) } else { .None }
+}
+
+test "any calls keep the count honest and the limit in range, and never trap" {
+    verify.property(seed: 14, trials: 1500) { mut t =>
+        let config = any_config(mut t)
+        run(config, any_calls(mut t)).is_some()
+    }
+}
+
+test "the same calls give the same answers" {
+    verify.property(seed: 15, trials: 200) { mut t =>
+        let config = any_config(mut t)
+        let calls = any_calls(mut t)
+        run(config, calls) == run(config, calls)
     }
 }

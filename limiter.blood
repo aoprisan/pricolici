@@ -7,6 +7,9 @@ namespace pricolici
 pub linear struct Permit {
     priv limiter: u64,
     priv priority: Priority,
+    priv started_ns: u64,
+    /// How many cuts there had been when this was granted.
+    priv cuts: u64,
 }
 
 /// The priority this permit was granted at.
@@ -16,7 +19,7 @@ pub fn Permit.priority(p: Permit) -> Priority { p.priority }
 ///
 /// This is for a permit whose limiter can't be reached. Normal code should never need it.
 pub fn Permit.abandon(move p: Permit) {
-    let Permit { limiter: _, priority: _ } = move p
+    let Permit { limiter: _, priority: _, started_ns: _, cuts: _ } = move p
 }
 
 /// The answer to [[Limiter.acquire]].
@@ -40,8 +43,16 @@ pub enum Released {
 pub linear struct Limiter {
     priv id: u64,
     priv algorithm: Algorithm,
+    /// In 1/65536ths. The limit in use is this rounded down.
     priv limit: u64,
+    priv min_limit: u64,
+    priv max_limit: u64,
     priv shares: Shares,
+    priv window_config: WindowConfig,
+    priv clock: Clock,
+    priv window: Window,
+    priv latency: Latency,
+    priv cuts: u64,
     priv in_flight: [u64; 4],
     priv sheds: [[u64; 4]; 3],
 }
@@ -52,33 +63,78 @@ pub fn Limiter.new(config: Config) -> Limiter fails { ConfigError } {
     Limiter {
         id: config.id,
         algorithm: config.algorithm,
-        limit: config.initial_limit,
+        limit: config.initial_limit * LIMIT_UNIT,
+        min_limit: config.min_limit,
+        max_limit: config.max_limit,
         shares: config.shares,
+        window_config: config.window,
+        clock: Clock { last_ns: .None },
+        window: Window {},
+        latency: Latency {},
+        cuts: 0,
         in_flight: [0; 4],
         sheds: [[0; 4]; 3],
     }
 }
 
+/// The limit in whole slots.
+priv fn slots_of(l: Limiter) -> u64 { l.limit / LIMIT_UNIT }
+
+/// Lets time pass, and closes the window if it is due.
+priv fn tick(mut l: Limiter, now_ns: u64) {
+    pass_time(mut l.window, advance(mut l.clock, now_ns, l.window_config.clock_slack_ns))
+    if !is_due(l.window, l.window_config) { return }
+    let w = l.window
+    let recent_ns = learn(mut l.latency, w, l.window_config.baseline_windows)
+    let step = next_step(l.algorithm, Closed {
+        limit: l.limit,
+        busy: is_busy(w, slots_of(l)),
+        results: w.results,
+        fresh_overloads: w.fresh_overloads,
+        recent_ns,
+        baseline: l.latency.baseline,
+    })
+    match step {
+        .Stay => {}
+        .To(limit) => move_limit(mut l, limit)
+        .Cut(limit) => {
+            move_limit(mut l, limit)
+            l.cuts = std.u64.wrapping_add(l.cuts, 1)
+        }
+    }
+    l.window = Window { peak: total(l.in_flight) }
+}
+
+priv fn move_limit(mut l: Limiter, limit: u64) {
+    l.limit = std.num.clamp(limit, l.min_limit * LIMIT_UNIT, l.max_limit * LIMIT_UNIT)
+}
+
 /// Asks to start one piece of work at `now_ns`. Never waits.
-///
-/// `now_ns` isn't used until the limiter measures latency.
-pub fn Limiter.acquire(mut l: Limiter, _now_ns: u64, priority: Priority) -> Admit {
+pub fn Limiter.acquire(mut l: Limiter, now_ns: u64, priority: Priority) -> Admit {
+    tick(mut l, now_ns)
     let rank = priority.rank()
-    if refusal(l.limit, l.shares, l.in_flight, priority) is .Some(reason) {
+    if refusal(slots_of(l), l.shares, l.in_flight, priority) is .Some(reason) {
         let row = shed_index(reason)
         l.sheds[row][rank] = std.u64.saturating_add(l.sheds[row][rank], 1)
+        l.window.shed = true
         return .Shed(reason)
     }
     l.in_flight[rank] += 1
-    .Granted(Permit { limiter: l.id, priority })
+    l.window.peak = std.num.max(l.window.peak, total(l.in_flight))
+    .Granted(Permit { limiter: l.id, priority, started_ns: now_ns, cuts: l.cuts })
 }
 
 /// Returns a permit at `now_ns`, with how the work ended.
-///
-/// `now_ns` and `outcome` aren't used until an algorithm learns from them.
-pub fn Limiter.release(mut l: Limiter, move p: Permit, _now_ns: u64, _outcome: Outcome) -> Released {
+pub fn Limiter.release(mut l: Limiter, move p: Permit, now_ns: u64, outcome: Outcome) -> Released {
     if p.limiter != l.id { return .Foreign(move p) }
-    let Permit { limiter: _, priority } = move p
+    let Permit { limiter: _, priority, started_ns, cuts } = move p
+    // Close a window that is due first: this result belongs to the next one.
+    tick(mut l, now_ns)
+    match outcome {
+        .Success => add_success(mut l.window, started_ns, now_ns)
+        .Overload => add_overload(mut l.window, cuts == l.cuts)
+        .Ignored => {}
+    }
     let rank = priority.rank()
     // Only a permit from another limiter with the same id can find this at zero already.
     l.in_flight[rank] = std.u64.saturating_sub(l.in_flight[rank], 1)
@@ -89,6 +145,7 @@ pub fn Limiter.release(mut l: Limiter, move p: Permit, _now_ns: u64, _outcome: O
 ///
 /// Those permits have no limiter to go back to: [[Permit.abandon]] them.
 pub fn Limiter.close(move l: Limiter) -> u64 {
-    let Limiter { id: _, algorithm: _, limit: _, shares: _, in_flight, sheds: _ } = move l
-    total(in_flight)
+    let left = total(l.in_flight)
+    let Limiter { .. } = move l
+    left
 }
