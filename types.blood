@@ -1,0 +1,68 @@
+/// Shared vocabulary. There are no permits, limits or mode changes here yet.
+namespace pricolici
+
+/// How much a request matters, most important first.
+@derive(Copy, Eq, Show)
+pub enum Priority {
+    Critical,
+    High,
+    Normal,
+    Low,
+}
+
+/// The number of priorities.
+pub const PRIORITY_COUNT: u64 = 4
+
+/// The priority's position: 0 for `Critical` up to 3 for `Low`.
+pub fn Priority.rank(p: Priority) -> u64 {
+    match p {
+        .Critical => 0
+        .High => 1
+        .Normal => 2
+        .Low => 3
+    }
+}
+
+/// The priority at `rank`, or `None` when `rank` isn't below [[PRIORITY_COUNT]].
+pub fn Priority.from_rank(rank: u64) -> Option<Priority> {
+    match rank {
+        0 => .Some(.Critical)
+        1 => .Some(.High)
+        2 => .Some(.Normal)
+        3 => .Some(.Low)
+        _ => .None
+    }
+}
+
+/// How an admitted request ended.
+@derive(Copy, Eq, Show)
+pub enum Outcome {
+    /// It completed. Its latency is a sample.
+    Success,
+    /// It timed out, or something downstream rejected it.
+    Overload,
+    /// A client error or a cancellation: frees the slot and teaches the algorithm nothing.
+    Ignored,
+}
+
+/// The form the limiter has taken.
+@derive(Copy, Eq, Show)
+pub enum Mode {
+    /// Admit up to the limit.
+    Normal,
+    /// Low priority loses the shared pool first, and callers may serve cheaper responses.
+    Degraded,
+    /// Admit critical work and a few probes.
+    Shedding,
+}
+
+/// Why a request was refused.
+@derive(Copy, Eq, Show)
+pub enum ShedReason {
+    /// In-flight work was at or above the limit.
+    LimitReached,
+    /// The free slots were reserved for other priorities.
+    ShareExhausted,
+    /// The limiter was shedding, and this was neither critical nor a probe.
+    ModeShedding,
+}
