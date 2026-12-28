@@ -159,7 +159,7 @@ test "full counters stay full" {
     let w = Window {
         results: full, overloads: full, fresh_overloads: full, samples: full, latency_sum_ns: full - 1,
     }
-    add_success(mut w, 0, 10)
+    add_success(mut w, .Some(10))
     add_overload(mut w, true)
     assert w.latency_sum_ns == full
     assert w.results == full && w.samples == full
@@ -207,7 +207,7 @@ test "gradient cuts on overload even with no latency to go on" {
 priv fn windows_until(mut l: Latency, latency_ns: u64, done: Latency -> bool) -> u64 {
     let n: u64 = 0
     while n < 5000 && !done(l) {
-        let _ = learn(mut l, Window { samples: 1, latency_sum_ns: latency_ns }, 600)
+        let _ = learn(mut l, Window { samples: 1, latency_sum_ns: latency_ns }, 600, true)
         n += 1
     }
     n
@@ -277,30 +277,25 @@ test "a clock that stops, slips, resets or leaps doesn't freeze learning" {
 priv fn saturate(mut l: Limiter, timeout_ns: u64) -> u64 {
     let now: u64 = 0
     for _ in 0..2000 {
-        let asks = limit_of(l) + 8
+        let held = take(mut l, now, limit_of(l) + 8)
         // Work beyond the ten workers queues, so latency grows with what is admitted.
-        let latency_ns = MS * std.num.max(asks - 8, 10)
-        now = if latency_ns > timeout_ns {
-            burst(mut l, now, asks, timeout_ns, .Overload)
-        } else {
-            burst(mut l, now, asks, latency_ns, .Success)
-        }
+        let latency_ns = MS * std.num.max(held.len(), 10)
+        let late = latency_ns > timeout_ns
+        now += std.num.min(latency_ns, timeout_ns)
+        finish(mut l, move held, now, if late { .Overload } else { .Success })
+        now += 1
+        tick(mut l, now)
     }
     limit_of(l)
 }
 
-// If demand never lets up, the baseline learns the queue that Gradient itself built, and the limit keeps
-// climbing. This records the problem, which DESIGN.md explains. A fix should change this test.
-test "known weakness: under endless demand, only timeouts stop gradient's limit from drifting up" {
+// The baseline used to learn the queue that Gradient itself built, and the limit passed 1000 here.
+test "under endless demand, gradient doesn't drift, with or without timeouts" {
     let config = Config { max_limit: 100_000, ..quick(.Gradient(GradientConfig {}), 20) }
-    let patient = Limiter.new(config)?
-    let drifted = saturate(mut patient, 1_000_000 * MS)
-    close_early(move patient)
-    assert drifted > 1000
-
-    // With 100 ms timeouts it settles where latency is about 100 ms: ten times the healthy latency.
-    let impatient = Limiter.new(config)?
-    let held = saturate(mut impatient, 100 * MS)
-    close_early(move impatient)
-    assert held >= 85 && held <= 105
+    for timeout_ns in [1_000_000 * MS, 100 * MS] {
+        let l = Limiter.new(config)?
+        let last = saturate(mut l, timeout_ns)
+        close_early(move l)
+        assert last >= 10 && last <= 40
+    }
 }

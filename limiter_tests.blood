@@ -170,6 +170,12 @@ test "bad configs are refused" {
         .Gradient(GradientConfig { tolerance: std.u64.MAX, ..g }),
         .Gradient(GradientConfig { smoothing: 0, ..g }),
         .Gradient(GradientConfig { headroom: 1001, ..g }),
+        .Gradient(GradientConfig { test_every: 0, ..g }),
+        .Gradient(GradientConfig { test_keep: 0, ..g }),
+        // A test at 0.7 of the limit can't show up a queue when 1.5 times the baseline is tolerated.
+        .Gradient(GradientConfig { test_keep: 700, ..g }),
+        // The default shares add up to 350, so a test couldn't narrow the pool to 300.
+        .Gradient(GradientConfig { test_keep: 300, ..g }),
     ]
     for algorithm in bad {
         assert refused(Config { algorithm, ..fixed(0, 8) }) == .Some(.Algorithm)

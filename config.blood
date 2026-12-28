@@ -60,6 +60,14 @@ pub struct GradientConfig {
     pub smoothing: u64 = 200,
     /// Slots to try for beyond each estimate. 1 to 1000.
     pub headroom: u64 = 4,
+    /// Rest this many windows, or this many times the recent latency if that is longer, between tests
+    /// of whether latency is the limiter's own doing. 1 to 1000000.
+    pub test_every: u64 = 50,
+    /// How much of the limit stays open during a test, in thousandths. 1 to 999.
+    ///
+    /// `tolerance * test_keep` must be below 1000000, or a test couldn't tell a queue from a slow
+    /// service. The shares may not add up to more than this.
+    pub test_keep: u64 = 500,
 }
 
 /// How results are grouped before the limiter learns from them.
@@ -128,6 +136,10 @@ priv fn check_config(c: Config) fails { ConfigError } {
             && within(g.tolerance, 1000, 10_000)
             && within(g.smoothing, 1, 1000)
             && within(g.headroom, 1, 1000)
+            && within(g.test_every, 1, 1_000_000)
+            && within(g.test_keep, 1, 999)
+            && g.tolerance * g.test_keep < 1_000_000
+            && 1000 - left <= g.test_keep
     }
     if !ok { fail .Algorithm }
 }

@@ -12,7 +12,7 @@ Gradient algorithms. Modes are still a plan, and so is anything about Shedding. 
 pub enum Priority { Critical, High, Normal, Low }
 pub enum Outcome { Success, Overload, Ignored }
 pub enum Mode { Normal, Degraded, Shedding }
-pub enum ShedReason { LimitReached, ShareExhausted, ModeShedding }
+pub enum ShedReason { LimitReached, ShareExhausted, ModeShedding, Testing }
 
 pub linear struct Permit { /* priv */ }
 pub enum Admit { Granted(Permit), Shed(ShedReason) }
@@ -30,7 +30,8 @@ pub fn Permit.abandon(move p: Permit)          // gives up on a permit, on purpo
 ```
 
 `Snapshot` holds the limit, in-flight count (total and by priority), mode, recent and baseline
-latency, and sheds by reason and priority. Counters saturate. The mode is left out until Phase 3.
+latency, whether a drain test is running, and sheds by reason and priority. Counters
+saturate. The mode is left out until Phase 3.
 
 `Config` holds an `id`, the algorithm, the initial, minimum and maximum limit, the shares, the window,
 the mode thresholds and the probe slots. `Limiter.new` rejects a bad one with a `ConfigError`, so no
@@ -66,8 +67,8 @@ Every call takes `now_ns`, and the limiter keeps the latest one it accepted.
 
 - **Standing still:** zero time passes. No dwell time or window elapses.
 - **A small step back**, up to `clock_slack_ns` (*provisional:* one second): zero time passes and
-  the latest time stays.
-  Concurrent callers read the clock before they take the lock, so this is normal.
+  the latest time stays. Concurrent callers read the clock before they take the lock, so this is
+  normal.
 - **A large step back:** zero time passes and the limiter restarts from the new time. Without this,
   one bogus far-future `now_ns` would freeze time and block recovery from Shedding for good.
 - **Latency** is `now_ns - started_ns`, or no sample if that is zero or negative. The outcome still
@@ -103,8 +104,9 @@ With `n` in flight and `n_p` of them at priority `p`, a request is checked in th
 2. In Shedding, see below.
 3. `n_p < floor_p`: grant.
 4. In Degraded, Low has no pool: shed, `ShareExhausted`.
-5. `n` plus everyone else's unused floors is below `L`: grant from the pool.
-6. Otherwise shed, `ShareExhausted`.
+5. A drain test has narrowed the pool, and `n` has reached its width: shed, `Testing`.
+6. `n` plus everyone else's unused floors is below `L`: grant from the pool.
+7. Otherwise shed, `ShareExhausted`.
 
 **Policy:** outside Shedding, a Low request is admitted whenever Low has fewer than `floor_Low`
 requests in flight and `n < L`. While the limit and mode hold steady, other priorities can't fill
@@ -130,7 +132,7 @@ The limiter keeps the latency estimates, not the algorithm, so modes will work w
 - **Recent:** the mean latency of the last window that had a sample.
 - **Baseline:** the mean of recent over the first windows, and then an exponential average over
   `baseline_windows` (*provisional:* 600). When it is over twice recent, it also loses a twentieth each
-  window. After latency triples, Gradient tolerates it again after 208 windows: 21 s if they are 100 ms.
+  window. While Gradient is busy, it only rises through [drain tests](#drain-tests).
 
 A window is **busy** if in-flight reached half the limit, or if anything was shed. The second part is
 needed because one priority can't use the others' reserved slots. With large shares it could never fill
@@ -161,23 +163,53 @@ overloads, the limit is multiplied by 0.9, both *provisional*. Two details matte
   cause a cut for every window they end in, all for one episode. Each permit remembers how many cuts there
   had been.
 
-### Known weakness: Gradient drifts under endless demand
+### Drain tests
 
-If demand stays above capacity, the limit has no resting place. Raising it builds a queue, the baseline
-learns the queue's latency, and the limit rises again. Measured with ten workers taking 10 ms each, a
-start of 20, and 2000 windows:
+Latency from our own queue looks just like a slower service. If the baseline followed both, then under
+endless demand Gradient would build a queue, learn its latency, and raise the limit again, for ever. The
+first version did.
 
-| | Last limit |
-|---|---|
-| Callers never time out | 1299 |
-| Callers time out after 100 ms | about 96 |
+So while the limiter is busy, Gradient's baseline only rises through a **drain test**, which lets in less
+work and sees whether latency falls:
 
-About 10 would be enough. Netflix's Gradient2 formula drifts too: 913 on the same backend, in a throwaway
-script. So Gradient needs callers with timeouts that report `Overload`, and a sensible `max_limit`. Even
-then it settles near the timeout, not near the healthy latency. A test records this behaviour.
+1. **Rest** for `test_every` windows, or that many times the recent latency if that is longer
+   (*provisional:* 50, so 5 s). A test then starts after the next busy window.
+2. **Drain:** the pool closes at `test_keep` of the limit (*provisional:* half). Wait until in-flight is
+   down to that. Floors stay open, so no priority is locked out, and the pool never closes below their sum.
+3. **Time a group:** the next requests, as many as the narrowed pool holds and at least `min_samples`.
+   Once all are back, the baseline moves halfway to their mean latency.
+4. **Settle** for twice the recent latency, while work from the test finishes. Until then, windows don't
+   teach latency or raise the limit. Overloads still cut it.
 
-The cause is the requirement that the baseline follows permanent changes: latency from our own queue looks
-the same. See open question 1.
+- Requests refused only because of a test are shed as `Testing`, and the snapshot says when one is running.
+- The whole group is timed because the first requests back are the fastest.
+- A test gives up after `window_max_ns` plus four times the recent latency, so hung work can't hold the
+  pool closed. What it has by then counts only if at least half the group is back.
+- `tolerance * test_keep` must be below 1. A queue's latency falls in step with the work let in, so a
+  milder test would still find it tolerable. The shares can't add up to more than `test_keep`.
+
+Measured on a simulated backend with random service times averaging 10 ms and demand at 1.5 times
+capacity. It shows the second half of ten minutes, starting from a limit of 20. Ranges are over three seeds:
+
+| Workers | | Mean limit | Mean latency | Throughput |
+|---|---|---|---|---|
+| 10 | Before | 3163 to 3168 | 3.1 s | 99.8 to 100% |
+| 10 | With drain tests | 19 to 21 | 18 to 20 ms | 99.7 to 100% |
+| 1 | Before | 2565 to 2741 | 24 to 26 s | 99.8 to 100% |
+| 1 | With drain tests | 13 to 16 | 128 to 151 ms | 99.6 to 100% |
+
+"Before" is commit `0160dc1`, run once and not kept here. `backend_tests.blood` checks the new
+behaviour, also with service three times slower, 7 of 10 workers lost, and both undone.
+
+What is left:
+
+- **Small backends get too high a limit.** One worker needs a limit of about 1 or 2, not 13. The pool
+  can't close below the floors, which take at least 4 slots, and `headroom` always pushes up by 4.
+- **Several limiters in front of one backend** can hide a queue from each other: one draining alone barely
+  shortens it. The core has no randomness to spread tests out, so this isn't solved, or measured.
+- **Hung work** makes each test last until it gives up: about a second in every six, by default.
+- **Below half the limit** the baseline still follows latency freely, so with too high a limit it can
+  learn a queue before the limiter counts as busy. Tests correct that once it is busy.
 
 ## Modes
 
@@ -236,8 +268,9 @@ adapt, the limiter can swing between modes. The dwell limits how often. Fixed is
 ## What latency can't tell you
 
 **A slow service and an overloaded one look the same.** The baseline has to rise after a permanent
-slowdown, so it also rises during a long overload, and the latency signal fades. The averaging period
-only chooses how long that takes. The overload signal, O, doesn't fade.
+slowdown. Drain tests tell the two apart for Gradient, whose limit they can lower. Fixed and AIMD have
+no tests, so there the baseline also rises during a long overload, and the latency signal fades. The
+overload signal, O, doesn't fade.
 
 **Tripling the service time doesn't move the best limit much.** With `c` workers, about `c` requests
 in flight keep them busy however long each takes (Little's law). A sensible Fixed limit stays sensible,
@@ -302,12 +335,23 @@ Tried on 0.0.25, from a separate package:
 Differences:
 
 - Permits are checked by the compiler, and time is an argument.
+- Gradient2 has the drift described under "Drain tests", which are our answer to it.
 - Gradient2 ignores its `didDrop` argument. Our Gradient cuts on overload.
 - Used on its own, Netflix's AIMD cuts on every drop, so one burst can cut many times. Ours needs a share
   of overloads, and cuts once for each round of work.
 - Ours raises the limit once a window, where Netflix's AIMD can do so for every request.
 - A shed counts as being busy.
 - Modes, floors for priorities and probes are part of the limiter. Arithmetic is integer only.
+
+Its older *GradientLimit* measures a fresh baseline now and then, and drops the limit first "to avoid
+having the limit drift upwards". Drain tests share that idea.
+
+**Envoy's adaptive concurrency filter** (Apache-2.0), from its documentation, is the closest to drain tests.
+Its gradient controller periodically pins the limit to a small fixed number and measures an ideal latency.
+Its newer EWMA controller doesn't, and its documentation warns of the same drift. Differences: ours keeps
+part of the limit instead of a fixed number, waits for older work to drain, keeps every priority's floor
+open, and moves the baseline halfway instead of replacing it. Envoy adds random jitter so that hosts don't
+test at the same time. We can't, because the core has no randomness.
 
 **DAGOR** ("Overload Control for Scaling WeChat Microservices", arXiv 1806.04075; v1, read here, is
 titled "Scalable Overload Control for Large-scale Microservice Architecture"). Sections 3 to 4.2 of v1:
@@ -348,10 +392,5 @@ Accepted as proposed at the end of Phase 0.
 
 ## Open questions
 
-1. **Drift:** should Gradient test whether latency is its own doing? Every so often it would lower the
-   limit for one window. If latency falls, the queue was ours and the baseline should fall too. If it
-   doesn't, the service really is slower. Netflix's Vegas limit re-measures its baseline now and then,
-   but without lowering the limit. *Proposed: yes, before Phase 3,* because modes will rely on the same
-   baseline. This idea hasn't been tried yet.
-2. **Queue time:** `release` doesn't accept one yet, though DAGOR found it more reliable than latency.
+1. **Queue time:** `release` doesn't accept one yet, though DAGOR found it more reliable than latency.
    To be decided before Phase 3.

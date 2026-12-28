@@ -52,9 +52,10 @@ let still_out = pricolici.Limiter.close(move limiter)
   the others. Reserved slots sit idle when their priority has no work.
 - `algorithm` is `.Fixed`, `.Aimd(pricolici.AimdConfig {})` or
   `.Gradient(pricolici.GradientConfig {})`.
-- **Report timeouts as `.Overload`.** If demand stays too high and nothing reports overload, Gradient's
-  limit keeps climbing to `max_limit`. [DESIGN.md](DESIGN.md#known-weakness-gradient-drifts-under-endless-demand)
-  has the numbers.
+- Report timeouts as `.Overload`, so that AIMD and Gradient can cut the limit.
+- Under load, Gradient lets in less work for a moment every few seconds, to see whether latency is its own
+  doing. Requests refused for that are shed as `.Testing`. [DESIGN.md](DESIGN.md#drain-tests) has the
+  details.
 - `.Ignored` is for client errors and cancellations. It frees the slot and teaches nothing.
 - `limiter.snapshot()` gives the limit, the permits out, recent and baseline latency, and what was shed, by
   reason and priority.

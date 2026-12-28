@@ -53,13 +53,18 @@ priv fn is_due(w: Window, c: WindowConfig) -> bool {
         || (w.results > 0 && w.elapsed_ns >= c.window_max_ns)
 }
 
-priv fn add_success(mut w: Window, started_ns: u64, now_ns: u64) {
+/// The latency, or `None` if the clock stood still or went back, so that there is nothing to measure.
+priv fn latency_of(started_ns: u64, now_ns: u64) -> Option<u64> {
+    if now_ns <= started_ns { return .None }
+    .Some(std.num.min(now_ns - started_ns, LATENCY_CEILING))
+}
+
+priv fn add_success(mut w: Window, latency_ns: Option<u64>) {
     w.results = std.u64.saturating_add(w.results, 1)
-    // The clock stood still or went back, so there is nothing to measure.
-    if now_ns <= started_ns { return }
-    w.samples = std.u64.saturating_add(w.samples, 1)
-    let latency = std.num.min(now_ns - started_ns, LATENCY_CEILING)
-    w.latency_sum_ns = std.u64.saturating_add(w.latency_sum_ns, latency)
+    if latency_ns is .Some(ns) {
+        w.samples = std.u64.saturating_add(w.samples, 1)
+        w.latency_sum_ns = std.u64.saturating_add(w.latency_sum_ns, ns)
+    }
 }
 
 priv fn add_overload(mut w: Window, fresh: bool) {
@@ -85,20 +90,28 @@ priv struct Latency {
 /// Takes in a closed window, and returns its mean latency if it had a sample.
 ///
 /// The baseline is a plain mean while there are few windows, and then an exponential one. It falls by a
-/// further twentieth when it is over twice the recent latency.
-priv fn learn(mut l: Latency, w: Window, baseline_windows: u64) -> Option<u64> {
+/// further twentieth when it is over twice the recent latency. It only rises if `may_rise`, or if this
+/// is its first window.
+priv fn learn(mut l: Latency, w: Window, baseline_windows: u64, may_rise: bool) -> Option<u64> {
     if w.samples == 0 { return .None }
     let recent_ns = std.num.max(w.latency_sum_ns / w.samples, 1)
     let recent = recent_ns * BASELINE_UNIT
     if l.windows < baseline_windows { l.windows += 1 }
     if recent >= l.baseline {
-        l.baseline += weigh(recent - l.baseline, l.windows, baseline_windows)
+        if may_rise || l.windows == 1 {
+            l.baseline += weigh(recent - l.baseline, l.windows, baseline_windows)
+        }
     } else {
         l.baseline -= weigh(l.baseline - recent, l.windows, baseline_windows)
         if l.baseline / 2 > recent { l.baseline -= l.baseline / 20 }
     }
     l.recent_ns = .Some(recent_ns)
     .Some(recent_ns)
+}
+
+/// Moves the baseline halfway to what a test measured.
+priv fn learn_from_test(mut l: Latency, latency_ns: u64) {
+    l.baseline = (l.baseline + latency_ns * BASELINE_UNIT) / 2
 }
 
 /// How much of `gap` the baseline closes: 1/n for a mean over n windows, or 2/(N + 1) once that is more.

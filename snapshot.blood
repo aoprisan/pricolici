@@ -12,8 +12,10 @@ pub struct Snapshot {
     pub recent_ns: Option<u64>,
     /// The long-term average latency.
     pub baseline_ns: Option<u64>,
+    /// Whether shared slots are cut back for a moment, to see whether latency falls with less work.
+    pub testing: bool,
     priv by_priority: [u64; 4],
-    priv sheds: [[u64; 4]; 3],
+    priv sheds: [[u64; 4]; 4],
 }
 
 /// The limiter's current state.
@@ -23,6 +25,7 @@ pub fn Limiter.snapshot(l: Limiter) -> Snapshot {
         in_flight: total(l.in_flight),
         recent_ns: l.latency.recent_ns,
         baseline_ns: baseline_ns(l.latency),
+        testing: is_narrow(l.drain),
         by_priority: l.in_flight,
         sheds: l.sheds,
     }

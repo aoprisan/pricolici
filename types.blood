@@ -65,6 +65,8 @@ pub enum ShedReason {
     ShareExhausted,
     /// The limiter was shedding, and this was neither critical nor a probe.
     ModeShedding,
+    /// The shared slots were cut back for a moment, to see whether latency falls with less work.
+    Testing,
 }
 
 priv fn shed_index(r: ShedReason) -> u64 {
@@ -72,5 +74,6 @@ priv fn shed_index(r: ShedReason) -> u64 {
         .LimitReached => 0
         .ShareExhausted => 1
         .ModeShedding => 2
+        .Testing => 3
     }
 }

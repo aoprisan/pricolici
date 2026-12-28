@@ -10,6 +10,8 @@ pub linear struct Permit {
     priv started_ns: u64,
     /// How many cuts there had been when this was granted.
     priv cuts: u64,
+    /// The test this is timed for, or 0.
+    priv group: u64,
 }
 
 /// The priority this permit was granted at.
@@ -19,7 +21,7 @@ pub fn Permit.priority(p: Permit) -> Priority { p.priority }
 ///
 /// This is for a permit whose limiter can't be reached. Normal code should never need it.
 pub fn Permit.abandon(move p: Permit) {
-    let Permit { limiter: _, priority: _, started_ns: _, cuts: _ } = move p
+    let Permit { limiter: _, priority: _, started_ns: _, cuts: _, group: _ } = move p
 }
 
 /// The answer to [[Limiter.acquire]].
@@ -53,8 +55,9 @@ pub linear struct Limiter {
     priv window: Window,
     priv latency: Latency,
     priv cuts: u64,
+    priv drain: Drain,
     priv in_flight: [u64; 4],
-    priv sheds: [[u64; 4]; 3],
+    priv sheds: [[u64; 4]; 4],
 }
 
 /// A limiter with nothing in flight.
@@ -72,8 +75,9 @@ pub fn Limiter.new(config: Config) -> Limiter fails { ConfigError } {
         window: Window {},
         latency: Latency {},
         cuts: 0,
+        drain: Drain {},
         in_flight: [0; 4],
-        sheds: [[0; 4]; 3],
+        sheds: [[0; 4]; 4],
     }
 }
 
@@ -82,13 +86,31 @@ priv fn slots_of(l: Limiter) -> u64 { l.limit / LIMIT_UNIT }
 
 /// Lets time pass, and closes the window if it is due.
 priv fn tick(mut l: Limiter, now_ns: u64) {
-    pass_time(mut l.window, advance(mut l.clock, now_ns, l.window_config.clock_slack_ns))
-    if !is_due(l.window, l.window_config) { return }
+    let elapsed_ns = advance(mut l.clock, now_ns, l.window_config.clock_slack_ns)
+    let recent = l.latency.recent_ns ?? 0
+    let measured = step_drain(
+        mut l.drain, elapsed_ns, total(l.in_flight), width_of(l), recent, l.window_config,
+    )
+    if measured is .Some(ns) { learn_from_test(mut l.latency, ns) }
+    pass_time(mut l.window, elapsed_ns)
+    if is_due(l.window, l.window_config) { close_window(mut l) }
+}
+
+priv fn close_window(mut l: Limiter) {
     let w = l.window
-    let recent_ns = learn(mut l.latency, w, l.window_config.baseline_windows)
+    // During a test and just after it, latency says nothing about the limit. Overloads still count.
+    let resting = l.drain.phase == .Resting
+    let busy = resting && is_busy(w, slots_of(l))
+    // Under load, Gradient's baseline rises only through tests. Otherwise it would learn its own queue.
+    let may_rise = !busy || !(l.algorithm is .Gradient(_))
+    let recent_ns = if resting {
+        learn(mut l.latency, w, l.window_config.baseline_windows, may_rise)
+    } else {
+        Option.None<u64>
+    }
     let step = next_step(l.algorithm, Closed {
         limit: l.limit,
-        busy: is_busy(w, slots_of(l)),
+        busy,
         results: w.results,
         fresh_overloads: w.fresh_overloads,
         recent_ns,
@@ -103,6 +125,22 @@ priv fn tick(mut l: Limiter, now_ns: u64) {
         }
     }
     l.window = Window { peak: total(l.in_flight) }
+    if busy && drain_is_due(l) { start_drain(mut l.drain) }
+}
+
+priv fn drain_is_due(l: Limiter) -> bool {
+    if l.algorithm is .Gradient(c) && l.latency.recent_ns is .Some(recent_ns) {
+        let unit_ns = std.num.max(l.window_config.window_ns, recent_ns)
+        return l.drain.elapsed_ns >= std.u64.saturating_mul(unit_ns, c.test_every)
+    }
+    false
+}
+
+/// How much may be in flight before the pool closes: the limit, or less during a test.
+priv fn width_of(l: Limiter) -> u64 {
+    let limit = slots_of(l)
+    if is_narrow(l.drain) && l.algorithm is .Gradient(c) { return narrowed(limit, l.shares, c.test_keep) }
+    limit
 }
 
 priv fn move_limit(mut l: Limiter, limit: u64) {
@@ -113,7 +151,7 @@ priv fn move_limit(mut l: Limiter, limit: u64) {
 pub fn Limiter.acquire(mut l: Limiter, now_ns: u64, priority: Priority) -> Admit {
     tick(mut l, now_ns)
     let rank = priority.rank()
-    if refusal(slots_of(l), l.shares, l.in_flight, priority) is .Some(reason) {
+    if refusal(slots_of(l), width_of(l), l.shares, l.in_flight, priority) is .Some(reason) {
         let row = shed_index(reason)
         l.sheds[row][rank] = std.u64.saturating_add(l.sheds[row][rank], 1)
         l.window.shed = true
@@ -121,17 +159,19 @@ pub fn Limiter.acquire(mut l: Limiter, now_ns: u64, priority: Priority) -> Admit
     }
     l.in_flight[rank] += 1
     l.window.peak = std.num.max(l.window.peak, total(l.in_flight))
-    .Granted(Permit { limiter: l.id, priority, started_ns: now_ns, cuts: l.cuts })
+    .Granted(Permit { limiter: l.id, priority, started_ns: now_ns, cuts: l.cuts, group: join(mut l.drain) })
 }
 
 /// Returns a permit at `now_ns`, with how the work ended.
 pub fn Limiter.release(mut l: Limiter, move p: Permit, now_ns: u64, outcome: Outcome) -> Released {
     if p.limiter != l.id { return .Foreign(move p) }
-    let Permit { limiter: _, priority, started_ns, cuts } = move p
+    let Permit { limiter: _, priority, started_ns, cuts, group } = move p
     // Close a window that is due first: this result belongs to the next one.
     tick(mut l, now_ns)
+    let latency_ns = if outcome == .Success { latency_of(started_ns, now_ns) } else { Option.None<u64> }
+    leave(mut l.drain, group, latency_ns)
     match outcome {
-        .Success => add_success(mut l.window, started_ns, now_ns)
+        .Success => add_success(mut l.window, latency_ns)
         .Overload => add_overload(mut l.window, cuts == l.cuts)
         .Ignored => {}
     }

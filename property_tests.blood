@@ -6,11 +6,14 @@ priv fn any_priority(mut t: std.Tape) -> Priority {
 }
 
 /// Shares that pass the config check, including ones that use all 1000 thousandths.
-priv fn any_shares(mut t: std.Tape) -> Shares {
-    let critical = t.uint_span(0, 1000)
-    let high = t.uint_span(0, 1000 - critical)
-    let normal = t.uint_span(0, 1000 - critical - high)
-    let rest = 1000 - critical - high - normal
+priv fn any_shares(mut t: std.Tape) -> Shares { shares_within(mut t, 1000) }
+
+/// Shares that add up to `most` at most.
+priv fn shares_within(mut t: std.Tape, most: u64) -> Shares {
+    let critical = t.uint_span(0, most)
+    let high = t.uint_span(0, most - critical)
+    let normal = t.uint_span(0, most - critical - high)
+    let rest = most - critical - high - normal
     let low = if t.bool() { rest } else { t.uint_span(0, rest) }
     Shares { critical, high, normal, low }
 }
@@ -53,7 +56,9 @@ test "nothing is admitted at or above the limit, even far above it" {
         let a = t.uint_span(0, over)
         let b = t.uint_span(0, over - a)
         let c = t.uint_span(0, over - a - b)
-        refusal(limit, shares, [a, b, c, over - a - b - c], any_priority(mut t)) == .Some(.LimitReached)
+        let width = t.uint_span(0, limit)
+        let in_flight = [a, b, c, over - a - b - c]
+        refusal(limit, width, shares, in_flight, any_priority(mut t)) == .Some(.LimitReached)
     }
 }
 
@@ -67,7 +72,7 @@ test "below its floor and below the limit, every priority is admitted" {
         let in_flight: [u64; 4] = [0; 4]
         in_flight[p.rank()] = mine
         in_flight[(p.rank() + 1) % PRIORITY_COUNT] = t.uint_span(0, limit - 1 - mine)
-        refusal(limit, shares, in_flight, p) is .None
+        refusal(limit, t.uint_span(0, limit), shares, in_flight, p) is .None
     }
 }
 
@@ -79,12 +84,17 @@ priv fn any_algorithm(mut t: std.Tape) -> Algorithm {
     match t.pick(3) {
         0 => .Fixed
         1 => .Aimd(AimdConfig { overload: any_overload(mut t) })
-        _ => .Gradient(GradientConfig {
-            overload: any_overload(mut t),
-            tolerance: t.uint_span(1000, 10_000),
-            smoothing: t.uint_span(1, 1000),
-            headroom: t.uint_span(1, 1000),
-        })
+        _ => {
+            let test_keep = t.uint_span(1, 999)
+            .Gradient(GradientConfig {
+                overload: any_overload(mut t),
+                tolerance: t.uint_span(1000, std.num.min(10_000, 999_999 / test_keep)),
+                test_every: t.uint_span(1, 5),
+                test_keep,
+                smoothing: t.uint_span(1, 1000),
+                headroom: t.uint_span(1, 1000),
+            })
+        }
     }
 }
 
@@ -93,13 +103,15 @@ priv fn any_config(mut t: std.Tape) -> Config {
     let max_limit = any_limit(mut t)
     let min_limit = t.uint_span(4, max_limit)
     let window_ns = if t.bool() { t.uint_span(1, 50) } else { t.uint_span(1, std.u64.MAX) }
+    let algorithm = any_algorithm(mut t)
+    let most: u64 = if algorithm is .Gradient(g) { g.test_keep } else { 1000 }
     Config {
         id: t.draw<u64>(),
-        algorithm: any_algorithm(mut t),
+        algorithm,
         initial_limit: t.uint_span(min_limit, max_limit),
         min_limit,
         max_limit,
-        shares: any_shares(mut t),
+        shares: shares_within(mut t, most),
         window: WindowConfig {
             window_ns,
             window_max_ns: if t.bool() { window_ns } else { t.uint_span(window_ns, std.u64.MAX) },
@@ -180,7 +192,7 @@ priv fn run(config: Config, calls: [Call]) -> Option<Snapshot> {
     let shed: u64 = 0
     for rank in 0..PRIORITY_COUNT {
         let p = Priority.from_rank(rank) ?? .Low
-        shed += s.sheds_of(.LimitReached, p) + s.sheds_of(.ShareExhausted, p)
+        shed += s.sheds_of(.LimitReached, p) + s.sheds_of(.ShareExhausted, p) + s.sheds_of(.Testing, p)
     }
     ok = ok && asked == granted + shed
     ok = give_back(mut l, move held) && ok

@@ -14,11 +14,17 @@ priv fn total(in_flight: [u64; 4]) -> u64 {
 }
 
 /// Why `p` can't be admitted now, or `None` if it can.
-priv fn refusal(limit: u64, shares: Shares, in_flight: [u64; 4], p: Priority) -> Option<ShedReason> {
+///
+/// `width` is how much may be in flight before the pool closes. It is below `limit` during a test. It
+/// doesn't affect the floors.
+priv fn refusal(
+    limit: u64, width: u64, shares: Shares, in_flight: [u64; 4], p: Priority,
+) -> Option<ShedReason> {
     let n = total(in_flight)
     if n >= limit { return .Some(.LimitReached) }
     let mine = p.rank()
     if in_flight[mine] < floor_of(limit, shares, p) { return .None }
+    if n >= width { return .Some(.Testing) }
     // Over its floor, so it needs a pool slot: one that isn't reserved for anybody else.
     let reserved: u64 = 0
     for rank in 0..PRIORITY_COUNT {
