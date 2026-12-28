@@ -1,0 +1,47 @@
+/// When the limiter changes form. DESIGN.md has the transition table that [[next_mode]] follows.
+namespace pricolici
+
+/// What a closed window says about the backend's health.
+@derive(Copy, Eq, Show)
+priv struct Signals {
+    /// Overloads, in thousandths of the results.
+    overload: u64,
+    /// Recent latency, in thousandths of the baseline. `None` if the window measured no latency.
+    latency: Option<u64>,
+    /// Whether there is enough evidence to get worse. One timeout on an idle service isn't.
+    may_worsen: bool,
+    /// Whether there is enough evidence to get better. A drain test lowers latency on purpose, so its
+    /// windows aren't.
+    may_improve: bool,
+}
+
+/// Overloads in thousandths of the results. Huge counts are scaled down first, so nothing overflows.
+priv fn overload_share(w: Window) -> u64 {
+    if w.results == 0 { return 0 }
+    let scale = w.results / 1_000_000_000 + 1
+    w.overloads / scale * 1000 / (w.results / scale)
+}
+
+/// `recent_ns` in thousandths of the baseline, which is in 1/64ths of a nanosecond.
+priv fn latency_ratio(recent_ns: u64, baseline: u64) -> u64 {
+    recent_ns * BASELINE_UNIT * 1000 / std.num.max(baseline, 1)
+}
+
+/// Whether either signal has reached its threshold.
+priv fn reaches(s: Signals, t: Threshold) -> bool { s.overload >= t.overload || (s.latency ?? 0) >= t.latency }
+
+/// The mode after a window. `dwelt` says whether the current mode has lasted `min_dwell_ns`.
+///
+/// Getting worse is immediate. Getting better takes one step at a time, and waits.
+priv fn next_mode(mode: Mode, dwelt: bool, s: Signals, c: ModeConfig) -> Mode {
+    if s.may_worsen {
+        if reaches(s, c.enter_shedding) { return .Shedding }
+        if mode == .Normal && reaches(s, c.enter_degraded) { return .Degraded }
+    }
+    if !dwelt || !s.may_improve { return mode }
+    match mode {
+        .Normal => .Normal
+        .Degraded => if reaches(s, c.leave_degraded) { .Degraded } else { .Normal }
+        .Shedding => if reaches(s, c.leave_shedding) { .Shedding } else { .Degraded }
+    }
+}

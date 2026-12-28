@@ -142,6 +142,8 @@ priv fn refused(c: Config) -> Option<ConfigError> {
     }
 }
 
+priv fn level(overload: u64, latency: u64) -> Threshold { Threshold { overload, latency } }
+
 test "bad configs are refused" {
     assert refused(fixed(0, 4)) is .None
     assert refused(fixed(0, LIMIT_CEILING)) is .None
@@ -179,6 +181,24 @@ test "bad configs are refused" {
     ]
     for algorithm in bad {
         assert refused(Config { algorithm, ..fixed(0, 8) }) == .Some(.Algorithm)
+    }
+    let m = ModeConfig {}
+    for modes in [
+        ModeConfig { leave_degraded: level(0, 1500), ..m },
+        ModeConfig { leave_degraded: level(10, 1099), ..m },
+        ModeConfig { leave_degraded: level(50, 1500), ..m },
+        ModeConfig { leave_degraded: level(10, 2000), ..m },
+        ModeConfig { leave_shedding: level(300, 2500), ..m },
+        ModeConfig { leave_shedding: level(9, 2500), ..m },
+        ModeConfig { leave_shedding: level(100, 1499), ..m },
+        ModeConfig { enter_degraded: level(300, 2000), ..m },
+        ModeConfig { enter_degraded: level(50, 4000), ..m },
+        ModeConfig { enter_shedding: level(1001, 4000), ..m },
+        ModeConfig { enter_shedding: level(300, 1_000_001), ..m },
+        ModeConfig { min_dwell_ns: LATENCY_CEILING + 1, ..m },
+        ModeConfig { probe_slots: 0, ..m },
+    ] {
+        assert refused(Config { modes: .Some(modes), ..fixed(0, 8) }) == .Some(.Modes)
     }
     let huge = Shares { critical: std.u64.MAX, high: std.u64.MAX, normal: 1, low: 1 }
     assert refused(Config { shares: huge, ..fixed(0, 8) }) == .Some(.SharesTooLarge)

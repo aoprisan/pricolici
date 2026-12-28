@@ -1,4 +1,4 @@
-/// Shared vocabulary. There are no permits, limits or mode changes here yet.
+/// Shared vocabulary.
 namespace pricolici
 
 /// How much a request matters, most important first.

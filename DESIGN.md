@@ -1,12 +1,10 @@
 # Design
 
-Status: Phases 1 and 2 are built: permits, priorities, the snapshot, windows, and the Fixed, AIMD and
-Gradient algorithms. Modes are still a plan, and so is anything about Shedding. Numbers marked
+Status: Phases 1 to 3 are built: permits, priorities, the snapshot, windows, the Fixed, AIMD and Gradient
+algorithms, and modes. The simulator, demo, HTTP adapter and shared limiter are plans. Numbers marked
 *provisional* are starting points that nobody has measured.
 
 ## API
-
-`mode` arrives in Phase 3. The rest exists.
 
 ```blood
 pub enum Priority { Critical, High, Normal, Low }
@@ -31,11 +29,11 @@ pub fn Permit.abandon(move p: Permit)          // gives up on a permit, on purpo
 
 `Snapshot` holds the limit, in-flight count (total and by priority), mode, recent and baseline
 latency, whether a drain test is running, and sheds by reason and priority. Counters
-saturate. The mode is left out until Phase 3.
+saturate.
 
 `Config` holds an `id`, the algorithm, the initial, minimum and maximum limit, the shares, the window,
-the mode thresholds and the probe slots. `Limiter.new` rejects a bad one with a `ConfigError`, so no
-later call has to deal with it.
+and the mode settings, where `None` means always Normal. `Limiter.new` rejects a bad one with a
+`ConfigError`, so no later call has to deal with it.
 
 ### Why the limiter is linear too
 
@@ -117,7 +115,9 @@ The cost is that reserved slots sit idle when their priority has no traffic.
 
 In **Shedding**, floors are suspended. Critical is admitted up to `L`. Any other request is admitted as
 a probe if fewer than `probe_slots` non-critical requests are in flight (*provisional:* 2). Otherwise it
-is shed, `ModeShedding`.
+is shed, `ModeShedding`. A drain test narrows what Critical can use, as it narrows the pool elsewhere.
+
+Work that isn't critical and was already in flight counts as probes, so new probes wait until it is done.
 
 ## Windows
 
@@ -137,7 +137,7 @@ The limiter keeps the latency estimates, not the algorithm, so modes will work w
 A window is **busy** if in-flight reached half the limit, or if anything was shed. The second part is
 needed because one priority can't use the others' reserved slots. With large shares it could never fill
 half the limit, so the limit would never grow. The side effect is that one priority's demand raises the
-limit for all of them.
+limit for all of them. Refusals due to the mode don't count, because a higher limit wouldn't help.
 
 ## Algorithms
 
@@ -183,6 +183,8 @@ work and sees whether latency falls:
 
 - Requests refused only because of a test are shed as `Testing`, and the snapshot says when one is running.
 - The whole group is timed because the first requests back are the fastest.
+- Recent latency is still noted during a test, because the test's waits are multiples of it. Otherwise one
+  absurd sample could hold a test open for hours.
 - A test gives up after `window_max_ns` plus four times the recent latency, so hung work can't hold the
   pool closed. What it has by then counts only if at least half the group is back.
 - `tolerance * test_keep` must be below 1. A queue's latency falls in step with the work let in, so a
@@ -219,6 +221,13 @@ Two signals are read when a window closes:
 - **R:** recent latency as thousandths of the baseline. 1000 is normal. With no latency sample in the
   window, R is ignored.
 
+Weak evidence is left out:
+
+- A window can only make the mode worse if it was busy or had `min_samples` results. Otherwise one timeout
+  on an idle service, 100% of its window, would start Shedding.
+- A window during a drain test, or while one settles, can't make the mode better, since the test lowers
+  latency on purpose. Its overloads can still make it worse.
+
 | Condition | Meaning | *Provisional* |
 |---|---|---|
 | `SE` | O or R is at or above its enter-Shedding threshold | O 300, R 4000 |
@@ -226,12 +235,15 @@ Two signals are read when a window closes:
 | `DE` | O or R is at or above its enter-Degraded threshold | O 50, R 2000 |
 | `DL` | O and R are both below their leave-Degraded thresholds | O 10, R 1500 |
 
-`Limiter.new` requires each leave threshold to be below its enter threshold, `DE` below `SE`, and `DL`
-at or below `SL`. So `SE` implies `DE`, `DL` implies `SL`, and no window both enters and leaves a mode.
+`Limiter.new` requires each leave threshold to be below its enter threshold, `DE` below `SE`, and `DL` at
+or below `SL`. The lowest latency threshold must be at least 1100, because a healthy service sits at
+about 1000 and Shedding would otherwise never end. So `SE` implies `DE`, `DL` implies `SL`, and no window
+both enters and leaves a mode.
 
 ### Transition table
 
-`dwell` means that at least `min_dwell_ns` has passed since the current mode was entered.
+`dwell` means that at least `min_dwell_ns` (*provisional:* 5 s) has passed since the current mode was
+entered.
 
 | From | When a window closes | To |
 |---|---|---|
@@ -262,8 +274,30 @@ It is guaranteed only if all of these hold, since the core has no clock or threa
 3. Permits come back. A caller must time out hung work and release it as `Overload`.
 4. Some results are `Success`. `Ignored` teaches nothing.
 
-A known risk: shedding makes the backend look healthy, so if demand stays too high and the limit doesn't
-adapt, the limiter can swing between modes. The dwell limits how often. Fixed is the most exposed.
+### What modes cost
+
+Shedding makes the backend look healthy, so if demand stays too high and the limit doesn't come down, the
+limiter swings between Shedding and Degraded, once a dwell. Measured with ten workers taking 10 ms, a Fixed
+limit of 200, equal traffic from all four priorities, and nothing reporting timeouts. After a healthy
+minute, demand is 1.5 times capacity for two minutes. This is the second one, over three seeds:
+
+| | Throughput | Mean latency | Time in Shedding | Mode changes |
+|---|---|---|---|---|
+| Modes on | 59% | 15 to 16 ms | 95% | 46 in two minutes |
+| Modes off | 100% | 199 ms | none | 0 |
+
+So modes trade throughput for latency, and the lost 41% is work the backend could have done. A Fixed limit
+of 20 stays in Normal here, with full throughput and 19 ms. **A good limit beats modes.** They are for when
+the limit is wrong.
+
+- **AIMD** does the same as Fixed when nothing reports timeouts, because nothing else lowers its limit.
+- **Gradient** stays at full throughput, but in five minutes at 1.5 times capacity it moved between Normal
+  and Degraded 61 to 73 times, and spent over 90% of the time in Degraded. Its resting point has latency
+  near the thresholds. Low then has only its floor for most of an overload.
+- **A limiter that starts during an overload** takes the queue for normal latency. Fixed at 200 then never
+  left Normal. Gradient's drain tests correct this. Fixed and AIMD have only the overload signal.
+
+The thresholds haven't been tuned to improve any of this.
 
 ## What latency can't tell you
 
@@ -389,8 +423,10 @@ Accepted as proposed at the end of Phase 0.
 5. **Demo:** a second scenario removes workers. It was chosen before any results, and both are reported.
 6. **Fixed in the demo** runs with modes and priorities on, so that only the algorithm differs, plus a
    plain Fixed for reference.
+7. **No queue time in `release`,** decided before Phase 3. DAGOR found it more reliable than latency, but
+   many callers can't measure the backend's queue. Adding it later may change the signature.
 
 ## Open questions
 
-1. **Queue time:** `release` doesn't accept one yet, though DAGOR found it more reliable than latency.
-   To be decided before Phase 3.
+1. **Swinging modes:** should Shedding let in more a little at a time, as DAGOR does, instead of all or
+   nothing? It would recover some of the lost throughput. Better decided after the Phase 4 comparison.

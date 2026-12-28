@@ -4,6 +4,7 @@ namespace pricolici
 /// A limiter's state at one moment. Counts of sheds stop at the largest `u64`.
 @derive(Eq, Show)
 pub struct Snapshot {
+    pub mode: Mode,
     /// The most work that may be in flight.
     pub limit: u64,
     /// Permits that are out, over all priorities.
@@ -21,6 +22,7 @@ pub struct Snapshot {
 /// The limiter's current state.
 pub fn Limiter.snapshot(l: Limiter) -> Snapshot {
     Snapshot {
+        mode: l.mode,
         limit: slots_of(l),
         in_flight: total(l.in_flight),
         recent_ns: l.latency.recent_ns,

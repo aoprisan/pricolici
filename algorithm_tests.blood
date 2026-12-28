@@ -3,11 +3,11 @@ namespace pricolici
 
 priv const MS: u64 = 1_000_000
 
-/// Windows that close as soon as a nanosecond passes after a result.
+/// Windows that close as soon as a nanosecond passes after a result, and no modes.
 priv fn quick(algorithm: Algorithm, limit: u64) -> Config {
     Config {
         id: 1, algorithm, initial_limit: limit, min_limit: 4, max_limit: 1000,
-        window: WindowConfig { window_ns: 1, window_max_ns: 1, min_samples: 1 },
+        window: WindowConfig { window_ns: 1, window_max_ns: 1, min_samples: 1 }, modes: .None,
     }
 }
 
@@ -237,6 +237,14 @@ test "the baseline follows latencies of a few nanoseconds" {
     let _ = windows_until(mut l, 160) { _ => false }
     let settled = baseline_ns(l) ?? 0
     assert settled >= 154 && settled <= 160
+}
+
+test "rounding can't stop the baseline short, however slow the average" {
+    let l = Latency { baseline: 1000 * BASELINE_UNIT, windows: 1_000_000 }
+    let _ = learn(mut l, Window { samples: 1, latency_sum_ns: 2000 }, 1_000_000, true)
+    assert l.baseline == 1000 * BASELINE_UNIT + 1
+    let _ = learn(mut l, Window { samples: 1, latency_sum_ns: 900 }, 1_000_000, true)
+    assert l.baseline == 1000 * BASELINE_UNIT
 }
 
 test "gradient's limit comes back after a permanent step in latency" {

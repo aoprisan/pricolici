@@ -85,6 +85,34 @@ pub struct WindowConfig {
     pub clock_slack_ns: u64 = 1_000_000_000,
 }
 
+/// A level that either signal can reach.
+@derive(Copy, Eq, Show)
+pub struct Threshold {
+    /// Overloads, in thousandths of a window's results.
+    pub overload: u64,
+    /// The window's latency, in thousandths of the baseline. 1000 is normal.
+    pub latency: u64,
+}
+
+/// When the mode changes. Either signal at its `enter` level makes the mode worse, at once. Both must be
+/// below their `leave` levels for it to get better.
+///
+/// Every `leave` level must be below its `enter` level, those of Degraded below those of Shedding (the
+/// `leave` levels may be equal), and none above 1000 for overload or 1000000 for latency.
+@derive(Eq, Show)
+pub struct ModeConfig {
+    pub enter_degraded: Threshold = Threshold { overload: 50, latency: 2000 },
+    /// At least 1 for overload and 1100 for latency, or a healthy service might never get there.
+    pub leave_degraded: Threshold = Threshold { overload: 10, latency: 1500 },
+    pub enter_shedding: Threshold = Threshold { overload: 300, latency: 4000 },
+    pub leave_shedding: Threshold = Threshold { overload: 100, latency: 2500 },
+    /// A mode lasts at least this long before it gets better. At most one hour.
+    pub min_dwell_ns: u64 = 5_000_000_000,
+    /// In Shedding, how many requests that aren't critical may be in flight. At least 1, since they may
+    /// be the only way to notice that the backend is healthy again.
+    pub probe_slots: u64 = 2,
+}
+
 /// Settings for one [[Limiter]].
 @derive(Eq, Show)
 pub struct Config {
@@ -99,6 +127,8 @@ pub struct Config {
     pub max_limit: u64,
     pub shares: Shares = Shares {},
     pub window: WindowConfig = WindowConfig {},
+    /// `None` keeps the limiter in Normal.
+    pub modes: Option<ModeConfig> = .Some(ModeConfig {}),
 }
 
 /// Why [[Limiter.new]] refused a [[Config]].
@@ -114,6 +144,8 @@ pub enum ConfigError {
     Window,
     /// A setting of the algorithm is out of range.
     Algorithm,
+    /// A setting in [[ModeConfig]] is out of range, or its levels are in the wrong order.
+    Modes,
 }
 
 priv fn check_config(c: Config) fails { ConfigError } {
@@ -142,7 +174,24 @@ priv fn check_config(c: Config) fails { ConfigError } {
             && 1000 - left <= g.test_keep
     }
     if !ok { fail .Algorithm }
+    if c.modes is .Some(m) && !modes_ok(m) { fail .Modes }
 }
+
+priv fn modes_ok(m: ModeConfig) -> bool {
+    m.leave_degraded.overload >= 1
+        && m.leave_degraded.latency >= 1100
+        && is_below(m.leave_degraded, m.enter_degraded)
+        && is_below(m.leave_shedding, m.enter_shedding)
+        && is_below(m.enter_degraded, m.enter_shedding)
+        && m.leave_degraded.overload <= m.leave_shedding.overload
+        && m.leave_degraded.latency <= m.leave_shedding.latency
+        && m.enter_shedding.overload <= 1000
+        && m.enter_shedding.latency <= 1_000_000
+        && m.min_dwell_ns <= LATENCY_CEILING
+        && within(m.probe_slots, 1, LIMIT_CEILING)
+}
+
+priv fn is_below(a: Threshold, b: Threshold) -> bool { a.overload < b.overload && a.latency < b.latency }
 
 priv fn within(x: u64, low: u64, high: u64) -> bool { low <= x && x <= high }
 

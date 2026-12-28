@@ -40,7 +40,8 @@ priv struct Window {
     latency_sum_ns: u64 = 0,
     /// The most work in flight at once.
     peak: u64 = 0,
-    /// Whether the limit or the shares turned a request away.
+    /// Whether the limit or the shares turned a request away. Refusals due to the mode don't count: a
+    /// higher limit wouldn't have helped.
     shed: bool = false,
 }
 
@@ -93,8 +94,7 @@ priv struct Latency {
 /// further twentieth when it is over twice the recent latency. It only rises if `may_rise`, or if this
 /// is its first window.
 priv fn learn(mut l: Latency, w: Window, baseline_windows: u64, may_rise: bool) -> Option<u64> {
-    if w.samples == 0 { return .None }
-    let recent_ns = std.num.max(w.latency_sum_ns / w.samples, 1)
+    let recent_ns = note(mut l, w) ?? { return .None }
     let recent = recent_ns * BASELINE_UNIT
     if l.windows < baseline_windows { l.windows += 1 }
     if recent >= l.baseline {
@@ -105,6 +105,13 @@ priv fn learn(mut l: Latency, w: Window, baseline_windows: u64, may_rise: bool) 
         l.baseline -= weigh(l.baseline - recent, l.windows, baseline_windows)
         if l.baseline / 2 > recent { l.baseline -= l.baseline / 20 }
     }
+    .Some(recent_ns)
+}
+
+/// Takes in only the window's mean latency, leaving the baseline alone.
+priv fn note(mut l: Latency, w: Window) -> Option<u64> {
+    if w.samples == 0 { return .None }
+    let recent_ns = std.num.max(w.latency_sum_ns / w.samples, 1)
     l.recent_ns = .Some(recent_ns)
     .Some(recent_ns)
 }
@@ -115,7 +122,10 @@ priv fn learn_from_test(mut l: Latency, latency_ns: u64) {
 }
 
 /// How much of `gap` the baseline closes: 1/n for a mean over n windows, or 2/(N + 1) once that is more.
-priv fn weigh(gap: u64, n: u64, most: u64) -> u64 { std.num.max(gap / n, gap * 2 / (most + 1)) }
+/// It is at least 1 while there is a gap, so rounding can't stop the baseline short.
+priv fn weigh(gap: u64, n: u64, most: u64) -> u64 {
+    std.num.max(std.num.max(gap / n, gap * 2 / (most + 1)), std.num.min(gap, 1))
+}
 
 priv fn baseline_ns(l: Latency) -> Option<u64> {
     if l.windows == 0 { .None } else { .Some(l.baseline / BASELINE_UNIT) }

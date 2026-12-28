@@ -163,3 +163,25 @@ test "below capacity, gradient admits everything" {
         assert seen[0].latency_ns < 12 * MS
     }
 }
+
+test "once trouble has passed, every algorithm is back in Normal" {
+    let fine = Spell { ms: 60_000, workers: 10, mean_ns: 10 * MS, load: 800 }
+    // The same arrivals each time, while the backend gets slower, loses workers, or just isn't enough.
+    let troubles = [
+        Spell { mean_ns: 30 * MS, load: 2400, ..fine },
+        Spell { workers: 3, load: 2667, ..fine },
+        Spell { load: 1500, ..fine },
+    ]
+    for algorithm in [Algorithm.Fixed, Algorithm.Aimd(AimdConfig {}), Algorithm.Gradient(GradientConfig {})] {
+        for limit in [20u64, 200] {
+            let l = Limiter.new(Config { algorithm, max_limit: 1000, ..gradient(limit) })?
+            let b = Backend {}
+            for trouble in troubles {
+                let _ = play(mut l, mut b, trouble)
+                let _ = play(mut l, mut b, fine)
+                assert l.mode() == .Normal
+            }
+            close_early(move l)
+        }
+    }
+}

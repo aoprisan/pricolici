@@ -56,6 +56,10 @@ pub linear struct Limiter {
     priv latency: Latency,
     priv cuts: u64,
     priv drain: Drain,
+    priv modes: Option<ModeConfig>,
+    priv mode: Mode,
+    /// How long the mode has lasted.
+    priv mode_ns: u64,
     priv in_flight: [u64; 4],
     priv sheds: [[u64; 4]; 4],
 }
@@ -76,6 +80,9 @@ pub fn Limiter.new(config: Config) -> Limiter fails { ConfigError } {
         latency: Latency {},
         cuts: 0,
         drain: Drain {},
+        modes: config.modes.clone(),
+        mode: .Normal,
+        mode_ns: 0,
         in_flight: [0; 4],
         sheds: [[0; 4]; 4],
     }
@@ -93,6 +100,7 @@ priv fn tick(mut l: Limiter, now_ns: u64) {
     )
     if measured is .Some(ns) { learn_from_test(mut l.latency, ns) }
     pass_time(mut l.window, elapsed_ns)
+    l.mode_ns = std.u64.saturating_add(l.mode_ns, elapsed_ns)
     if is_due(l.window, l.window_config) { close_window(mut l) }
 }
 
@@ -100,12 +108,15 @@ priv fn close_window(mut l: Limiter) {
     let w = l.window
     // During a test and just after it, latency says nothing about the limit. Overloads still count.
     let resting = l.drain.phase == .Resting
-    let busy = resting && is_busy(w, slots_of(l))
+    let limit = slots_of(l)
+    let busy = resting && is_busy(w, limit)
     // Under load, Gradient's baseline rises only through tests. Otherwise it would learn its own queue.
     let may_rise = !busy || !(l.algorithm is .Gradient(_))
     let recent_ns = if resting {
         learn(mut l.latency, w, l.window_config.baseline_windows, may_rise)
     } else {
+        // A test's waits are multiples of recent latency, so one absurd sample mustn't last through it.
+        let _ = note(mut l.latency, w)
         Option.None<u64>
     }
     let step = next_step(l.algorithm, Closed {
@@ -123,6 +134,26 @@ priv fn close_window(mut l: Limiter) {
             move_limit(mut l, limit)
             l.cuts = std.u64.wrapping_add(l.cuts, 1)
         }
+    }
+    let mode = if l.modes is .Some(c) {
+        let latency = if recent_ns is .Some(ns) {
+            Option.Some(latency_ratio(ns, l.latency.baseline))
+        } else {
+            Option.None<u64>
+        }
+        let signals = Signals {
+            overload: overload_share(w),
+            latency,
+            may_worsen: w.results >= l.window_config.min_samples || is_busy(w, limit),
+            may_improve: resting,
+        }
+        next_mode(l.mode, l.mode_ns >= c.min_dwell_ns, signals, c)
+    } else {
+        l.mode
+    }
+    if mode != l.mode {
+        l.mode = mode
+        l.mode_ns = 0
     }
     l.window = Window { peak: total(l.in_flight) }
     if busy && drain_is_due(l) { start_drain(mut l.drain) }
@@ -151,10 +182,14 @@ priv fn move_limit(mut l: Limiter, limit: u64) {
 pub fn Limiter.acquire(mut l: Limiter, now_ns: u64, priority: Priority) -> Admit {
     tick(mut l, now_ns)
     let rank = priority.rank()
-    if refusal(slots_of(l), width_of(l), l.shares, l.in_flight, priority) is .Some(reason) {
+    let limit = slots_of(l)
+    let usual = refusal(limit, width_of(l), l.shares, l.in_flight, priority)
+    let probe_slots = if l.modes is .Some(c) { c.probe_slots } else { 0 }
+    let floor = floor_of(limit, l.shares, priority)
+    if refusal_in(l.mode, probe_slots, usual, floor, l.in_flight, priority) is .Some(reason) {
         let row = shed_index(reason)
         l.sheds[row][rank] = std.u64.saturating_add(l.sheds[row][rank], 1)
-        l.window.shed = true
+        if usual is .Some(_) && reason != .ModeShedding { l.window.shed = true }
         return .Shed(reason)
     }
     l.in_flight[rank] += 1
@@ -180,6 +215,9 @@ pub fn Limiter.release(mut l: Limiter, move p: Permit, now_ns: u64, outcome: Out
     l.in_flight[rank] = std.u64.saturating_sub(l.in_flight[rank], 1)
     .Done
 }
+
+/// The form the limiter has now. In Degraded, callers may want to serve cheaper responses.
+pub fn Limiter.mode(l: Limiter) -> Mode { l.mode }
 
 /// Ends the limiter and returns how many permits were still out.
 ///

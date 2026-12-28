@@ -20,12 +20,19 @@ function that consumes it (`close(move x)`, `send(move x)`), or return it
 So does returning early while holding one, releasing one twice, or making one up. `just refusals`
 [checks each case](refusals).
 
-**Status: Phase 2 of 6.** The limit can adapt, but there are no modes or demo yet, and nobody has shown
-that adapting beats a fixed limit. [DESIGN.md](DESIGN.md) has the plan. Blood is
-pre-alpha, and so is this. Evidence for how well it works will come from simulation, not production traffic.
+**Status: Phase 3 of 6.** The limit adapts and the limiter changes form, but there is no demo yet, and
+nobody has shown that adapting beats a fixed limit. [DESIGN.md](DESIGN.md) has the plan. Blood is
+pre-alpha, and so is this. Evidence for how well it works will come from simulation, not production
+traffic.
 
-The pricolici is a shapeshifting undead wolf from Romanian folklore; here, a server will change form
-under load.
+The pricolici is a shapeshifting undead wolf from Romanian folklore. Here, a server changes form under
+load:
+
+| Form | What gets in |
+|---|---|
+| Normal | Anything up to the limit |
+| Degraded | Low priority gets only its reserved slots |
+| Shedding | Critical work, and two probes that notice when the backend is healthy again |
 
 ## Use
 
@@ -48,17 +55,20 @@ match move limiter.acquire(now_ns, .High) {
 let still_out = pricolici.Limiter.close(move limiter)
 ```
 
-- Priorities are Critical, High, Normal and Low. Each has reserved slots, so none can be locked out by
-  the others. Reserved slots sit idle when their priority has no work.
+- Priorities are Critical, High, Normal and Low. Each has reserved slots, so outside Shedding none
+  can be locked out by the others. Reserved slots sit idle when their priority has no work.
 - `algorithm` is `.Fixed`, `.Aimd(pricolici.AimdConfig {})` or
   `.Gradient(pricolici.GradientConfig {})`.
-- Report timeouts as `.Overload`, so that AIMD and Gradient can cut the limit.
+- Report timeouts as `.Overload`, so that AIMD and Gradient can cut the limit and the mode can change.
+- `limiter.mode()` says which form it has, so that you can serve cheaper responses in Degraded.
+- **Choose the limit well.** With a Fixed limit far too high, modes keep latency down but lose throughput:
+  [41% in one simulation](DESIGN.md#what-modes-cost). `modes: .None` turns them off.
 - Under load, Gradient lets in less work for a moment every few seconds, to see whether latency is its own
   doing. Requests refused for that are shed as `.Testing`. [DESIGN.md](DESIGN.md#drain-tests) has the
   details.
 - `.Ignored` is for client errors and cancellations. It frees the slot and teaches nothing.
-- `limiter.snapshot()` gives the limit, the permits out, recent and baseline latency, and what was shed, by
-  reason and priority.
+- `limiter.snapshot()` gives the mode, the limit, the permits out, recent and baseline latency, and what
+  was shed, by reason and priority.
 - Give each limiter its own `id`. Two that share one can't tell their permits apart.
 - The core never reads a clock: you pass the time in.
 

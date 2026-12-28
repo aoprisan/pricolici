@@ -78,11 +78,12 @@ priv fn replay(log: [Act]) -> Out {
     replay_moving(shifts)
 }
 
-/// Replays the log, moving the limit directly where it says so.
+/// Replays the log, moving the limit and mode directly where it says so.
 priv fn replay_moving(log: [Shift]) -> Out {
     let config = Config {
         id: 1, algorithm: .Fixed, initial_limit: LIMIT, min_limit: 4, max_limit: LIMIT,
         shares: Shares { critical: 250, high: 250, normal: 0, low: 0 },
+        modes: .Some(ModeConfig { probe_slots: 1 }),
     }
     let l = match move (try Limiter.new(config)) {
         .Ok(made) => made
@@ -95,6 +96,7 @@ priv fn replay_moving(log: [Shift]) -> Out {
     for a in log {
         match a {
             .Limit(limit) => l.limit = limit * LIMIT_UNIT
+            .Mode(mode) => l.mode = mode_at(mode)
             .Do(.Ask(rank)) => match move l.acquire(0, Priority.from_rank(rank) ?? .Low) {
                 .Granted(permit) => held[rank].push_linear(move permit)
                 .Shed(_) => {}
@@ -146,12 +148,13 @@ test "the model notices a pool that is one slot too big" {
     verify.breaks("big_pool", proof, .{}).assert_caught()
 }
 
-/// The same shares while the limit moves between 8 and 4, as cuts and growth do.
+/// The same shares while the limit moves between 8 and 4, as cuts and growth do, and the mode changes.
+/// Modes are 0 for Normal, 1 for Degraded and 2 for Shedding.
 @derive(Copy, Eq, Hash, Show)
-priv struct Moving { out: Out, limit: u64 }
+priv struct Moving { out: Out, limit: u64, mode: u64 }
 
 @derive(Copy, Eq, Hash, Show)
-priv enum Shift { Do(Act), Limit(u64) }
+priv enum Shift { Do(Act), Limit(u64), Mode(u64) }
 
 @derive(Copy)
 priv struct Cuts {}
@@ -161,6 +164,10 @@ priv fn admits(s: Moving, rank: u64) -> bool {
     let floors: [u64; 4] = if s.limit == 8 { [2, 2, 1, 1] } else { [1, 1, 1, 1] }
     let n = total(s.out.n)
     if n >= s.limit { return false }
+    // Shedding: critical work, and one probe of any other priority.
+    if s.mode == 2 { return rank == 0 || n - s.out.n[0] == 0 }
+    // Degraded: Low has its one reserved slot and no more.
+    if s.mode == 1 && rank == 3 { return s.out.n[3] == 0 }
     let unused: u64 = 0
     for i in 0..PRIORITY_COUNT {
         if i != rank { unused += std.u64.saturating_sub(floors[i], s.out.n[i]) }
@@ -169,7 +176,7 @@ priv fn admits(s: Moving, rank: u64) -> bool {
 }
 
 impl verify.Model<Moving, Shift> for Cuts {
-    fn init(_m: Self, mut out: Vec<Moving>) { out.push(Moving { out: Out { n: [0; 4] }, limit: 8 }) }
+    fn init(_m: Self, mut out: Vec<Moving>) { out.push(Moving { out: Out { n: [0; 4] }, limit: 8, mode: 0 }) }
 
     fn actions(_m: Self, s: Moving, mut out: Vec<Shift>) {
         for rank in 0..PRIORITY_COUNT {
@@ -177,6 +184,8 @@ impl verify.Model<Moving, Shift> for Cuts {
             if s.out.n[rank] > 0 { out.push(.Do(.Return(rank))) }
         }
         out.push(.Limit(12 - s.limit))
+        out.push(.Mode((s.mode + 1) % 3))
+        out.push(.Mode((s.mode + 2) % 3))
     }
 
     fn step(_m: Self, s: Moving, a: Shift) -> Option<Moving> {
@@ -188,6 +197,7 @@ impl verify.Model<Moving, Shift> for Cuts {
                 next.out.n[rank] -= 1
             }
             .Limit(limit) => next.limit = limit
+            .Mode(mode) => next.mode = mode
         }
         .Some(next)
     }
@@ -204,29 +214,32 @@ impl verify.Named<Shift> for Cuts {
             .Do(.Ask(_)) => "ask"
             .Do(.Return(_)) => "return"
             .Limit(_) => "limit"
+            .Mode(_) => "mode"
         }
     }
 }
 
-priv struct MovingReplay { log: Vec<Shift>, limit: u64 }
+priv struct MovingReplay { log: Vec<Shift>, limit: u64, mode: u64 }
 
 impl verify.Sut<Moving, Shift> for MovingReplay {
     fn reset(mut sut: Self) {
         sut.log.clear()
         sut.limit = 8
+        sut.mode = 0
     }
 
     fn apply(mut sut: Self, a: Shift) fails { verify.Refused } {
         if a is .Limit(limit) { sut.limit = limit }
+        if a is .Mode(mode) { sut.mode = mode }
         sut.log.push(a)
     }
 
-    fn observe(sut: Self) -> Moving { Moving { out: replay_moving(sut.log), limit: sut.limit } }
+    fn observe(sut: Self) -> Moving { Moving { out: replay_moving(sut.log), limit: sut.limit, mode: sut.mode } }
 }
 
-test "admission stays right while the limit is cut and grows, in every reachable state" {
+test "admission stays right while the limit and the mode change, in every reachable state" {
     let spec = verify.spec<Cuts, Moving, Shift>(Cuts {})
     let space = spec.explore(.{ name: "cuts" })
-    let sut = MovingReplay { log: [], limit: 8 }
+    let sut = MovingReplay { log: [], limit: 8, mode: 0 }
     spec.conform(space, mut sut, .{ name: "cuts" })
 }

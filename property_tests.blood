@@ -119,6 +119,7 @@ priv fn any_config(mut t: std.Tape) -> Config {
             baseline_windows: t.uint_span(1, 1_000_000),
             clock_slack_ns: if t.bool() { 10 } else { t.draw<u64>() },
         },
+        modes: if t.pick(5) == 0 { .None } else { .Some(any_modes(mut t)) },
     }
 }
 
@@ -167,7 +168,15 @@ priv fn run(config: Config, calls: [Call]) -> Option<Snapshot> {
     for call in calls {
         if call.ask is .Some(priority) {
             asked += 1
-            match move l.acquire(call.now_ns, priority) {
+            tick(mut l, call.now_ns)
+            let before = l.snapshot()
+            let answer = l.acquire(call.now_ns, priority)
+            // Low isn't starved: outside Shedding, below its floor and below the limit, it gets in.
+            let floor = floor_of(before.limit, config.shares, priority)
+            let owed = before.mode != .Shedding && before.in_flight < before.limit
+                && before.in_flight_of(priority) < floor
+            if owed { ok = ok && answer is .Granted(_) }
+            match move answer {
                 .Granted(permit) => {
                     granted += 1
                     held.push_linear(move permit)
@@ -193,6 +202,7 @@ priv fn run(config: Config, calls: [Call]) -> Option<Snapshot> {
     for rank in 0..PRIORITY_COUNT {
         let p = Priority.from_rank(rank) ?? .Low
         shed += s.sheds_of(.LimitReached, p) + s.sheds_of(.ShareExhausted, p) + s.sheds_of(.Testing, p)
+        shed += s.sheds_of(.ModeShedding, p)
     }
     ok = ok && asked == granted + shed
     ok = give_back(mut l, move held) && ok

@@ -6,7 +6,7 @@ priv fn testing_config() -> Config {
     Config {
         id: 1, algorithm: .Gradient(GradientConfig { test_every: 1 }), initial_limit: 40, min_limit: 4,
         max_limit: 1000,
-        window: WindowConfig { window_ns: 1, min_samples: 1 },
+        window: WindowConfig { window_ns: 1, min_samples: 1 }, modes: .None,
     }
 }
 
@@ -116,4 +116,16 @@ test "after a test, results are left out until its own work has gone" {
     assert d.phase == .Settling
     assert step_drain(mut d, 1, 0, 20, 100, c) is .None
     assert d.phase == .Resting
+}
+
+test "one absurd latency doesn't stretch a drain test for hours" {
+    let l = Limiter.new(testing_config())?
+    // The clock leaps to an hour and back while work is out.
+    let now = burst(mut l, 0, 60, LATENCY_CEILING, .Success)
+    assert l.snapshot().testing
+    now = 0
+    for _ in 0..2000 { now = burst(mut l, now, 60, MS, .Success) }
+    assert (l.latency.recent_ns ?? 0) == MS
+    assert (baseline_ns(l.latency) ?? 0) < 2 * MS
+    close_early(move l)
 }
