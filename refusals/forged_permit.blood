@@ -1,0 +1,4 @@
+// expect: privacy_violation
+namespace app
+
+pub fn forge() -> pricolici.Permit { pricolici.Permit { limiter: 1, priority: .Critical } }

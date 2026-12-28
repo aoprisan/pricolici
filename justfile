@@ -5,7 +5,7 @@ export PATH := env("HOME") / ".blood/bin:" + env("PATH")
 default: all
 
 # Everything that exists so far. `demo` joins in Phase 4.
-all: check test lint
+all: check test lint refusals
 
 check:
     blood check --all-errors
@@ -29,6 +29,10 @@ purity:
         exit 1
     fi
     echo "ok: core is pure"
+
+# Leaked, forged and reused permits must not compile.
+refusals:
+    @refusals/check.sh
 
 demo:
     @echo "error: the demo arrives in Phase 4" >&2; exit 1

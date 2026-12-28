@@ -66,3 +66,11 @@ pub enum ShedReason {
     /// The limiter was shedding, and this was neither critical nor a probe.
     ModeShedding,
 }
+
+priv fn shed_index(r: ShedReason) -> u64 {
+    match r {
+        .LimitReached => 0
+        .ShareExhausted => 1
+        .ModeShedding => 2
+    }
+}

@@ -1,0 +1,72 @@
+/// Configuration, checked once by [[Limiter.new]] so that no later call can meet a bad one.
+namespace pricolici
+
+/// The largest limit a limiter accepts.
+pub const LIMIT_CEILING: u64 = 1_000_000
+
+/// Reserved slots for each priority, in thousandths of the limit beyond the first four slots.
+///
+/// Every priority also gets one slot, whatever its share. The shares may add up to 1000 at most, and
+/// what they leave is the pool that all priorities use.
+@derive(Copy, Eq, Show)
+pub struct Shares {
+    pub critical: u64 = 100,
+    pub high: u64 = 100,
+    pub normal: u64 = 100,
+    pub low: u64 = 50,
+}
+
+/// The share of one priority, in thousandths.
+pub fn Shares.of(s: Shares, p: Priority) -> u64 {
+    match p {
+        .Critical => s.critical
+        .High => s.high
+        .Normal => s.normal
+        .Low => s.low
+    }
+}
+
+/// How the limit is chosen.
+@derive(Copy, Eq, Show)
+pub enum Algorithm {
+    /// The limit stays at `initial_limit`. The baseline for comparison.
+    Fixed,
+}
+
+/// Settings for one [[Limiter]].
+@derive(Eq, Show)
+pub struct Config {
+    /// Tells this limiter's permits from another's. Give every limiter its own: two that share an id
+    /// can't be told apart.
+    pub id: u64,
+    pub algorithm: Algorithm,
+    pub initial_limit: u64,
+    /// At least 4, so that every priority has a slot.
+    pub min_limit: u64,
+    /// At most [[LIMIT_CEILING]].
+    pub max_limit: u64,
+    pub shares: Shares = Shares {},
+}
+
+/// Why [[Limiter.new]] refused a [[Config]].
+@derive(Copy, Eq, Show)
+pub enum ConfigError {
+    /// `min_limit` is below 4, or `max_limit` is above [[LIMIT_CEILING]].
+    LimitRange,
+    /// The limits don't satisfy `min_limit <= initial_limit <= max_limit`.
+    LimitOrder,
+    /// The shares add up to more than 1000.
+    SharesTooLarge,
+}
+
+priv fn check_config(c: Config) fails { ConfigError } {
+    if c.min_limit < PRIORITY_COUNT || c.max_limit > LIMIT_CEILING { fail .LimitRange }
+    if c.min_limit > c.initial_limit || c.initial_limit > c.max_limit { fail .LimitOrder }
+    // Subtract as we go: a sum of arbitrary shares could overflow.
+    let left: u64 = 1000
+    for rank in 0..PRIORITY_COUNT {
+        let share = c.shares.of(Priority.from_rank(rank) ?? .Low)
+        if share > left { fail .SharesTooLarge }
+        left -= share
+    }
+}

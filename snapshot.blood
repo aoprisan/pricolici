@@ -1,0 +1,26 @@
+/// A copy of what a limiter knows, for metrics and logs.
+namespace pricolici
+
+/// A limiter's state at one moment. Counts of sheds stop at the largest `u64`.
+@derive(Eq, Show)
+pub struct Snapshot {
+    /// The most work that may be in flight.
+    pub limit: u64,
+    /// Permits that are out, over all priorities.
+    pub in_flight: u64,
+    priv by_priority: [u64; 4],
+    priv sheds: [[u64; 4]; 3],
+}
+
+/// The limiter's current state.
+pub fn Limiter.snapshot(l: Limiter) -> Snapshot {
+    Snapshot { limit: l.limit, in_flight: total(l.in_flight), by_priority: l.in_flight, sheds: l.sheds }
+}
+
+/// Permits of one priority that are out.
+pub fn Snapshot.in_flight_of(s: Snapshot, p: Priority) -> u64 { s.by_priority[p.rank()] }
+
+/// Requests of one priority refused for one reason.
+pub fn Snapshot.sheds_of(s: Snapshot, reason: ShedReason, p: Priority) -> u64 {
+    s.sheds[shed_index(reason)][p.rank()]
+}

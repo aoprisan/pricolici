@@ -1,0 +1,157 @@
+namespace pricolici
+
+priv fn fixed(id: u64, limit: u64) -> Config {
+    Config { id, algorithm: .Fixed, initial_limit: limit, min_limit: 4, max_limit: LIMIT_CEILING }
+}
+
+/// Takes permits at `p` until one is refused, and returns the reason.
+priv fn fill(mut l: Limiter, mut held: Vec<Permit>, p: Priority) -> ShedReason {
+    loop {
+        match move l.acquire(0, p) {
+            .Granted(permit) => held.push_linear(move permit)
+            .Shed(reason) => break reason
+        }
+    }
+}
+
+/// Returns every permit, and fails if one is foreign.
+priv fn give_back(mut l: Limiter, move held: Vec<Permit>) -> bool {
+    let ok = true
+    Vec.drain_with(move held) { move permit =>
+        match move l.release(move permit, 0, .Success) {
+            .Done => {}
+            .Foreign(p) => {
+                Permit.abandon(move p)
+                ok = false
+            }
+        }
+    }
+    ok
+}
+
+test "one priority alone gets its floor and the pool, never the reserved slots" {
+    // At a limit of 24 the floors are 3, 3, 3 and 2, which leaves a pool of 13.
+    let l = Limiter.new(fixed(1, 24))?
+    let held = Vec.new_linear<Permit>()
+    assert fill(mut l, mut held, .Critical) == .ShareExhausted
+    let s = l.snapshot()
+    assert s.limit == 24
+    assert s.in_flight == 16
+    assert s.in_flight_of(.Critical) == 16
+    assert s.in_flight_of(.Low) == 0
+    assert s.sheds_of(.ShareExhausted, .Critical) == 1
+    assert s.sheds_of(.LimitReached, .Critical) == 0
+    assert give_back(mut l, move held)
+    assert Limiter.close(move l) == 0
+}
+
+test "low keeps its floor when everyone else has taken all they can" {
+    let l = Limiter.new(fixed(1, 24))?
+    let held = Vec.new_linear<Permit>()
+    let _ = fill(mut l, mut held, .Critical)
+    let _ = fill(mut l, mut held, .High)
+    let _ = fill(mut l, mut held, .Normal)
+    assert l.snapshot().in_flight == 22
+    assert fill(mut l, mut held, .Low) == .LimitReached
+    let s = l.snapshot()
+    assert s.in_flight == 24
+    assert s.in_flight_of(.Low) == 2
+    assert s.sheds_of(.LimitReached, .Low) == 1
+    assert give_back(mut l, move held)
+    assert Limiter.close(move l) == 0
+}
+
+test "a limit of 4 is one slot each" {
+    let l = Limiter.new(fixed(1, 4))?
+    let held = Vec.new_linear<Permit>()
+    assert fill(mut l, mut held, .High) == .ShareExhausted
+    assert l.snapshot().in_flight == 1
+    assert give_back(mut l, move held)
+    assert Limiter.close(move l) == 0
+}
+
+test "a foreign permit comes back and changes nothing" {
+    let home = Limiter.new(fixed(1, 8))?
+    // An early exit would lose the first limiter, so close it on the way out.
+    errdefer close_early(move home)
+    let other = Limiter.new(fixed(2, 8))?
+    match move home.acquire(0, .High) {
+        .Granted(permit) => {
+            assert permit.priority() == .High
+            let before = other.snapshot()
+            match move other.release(move permit, 1, .Success) {
+                .Done => assert false
+                .Foreign(p) => {
+                    assert other.snapshot() == before
+                    assert home.snapshot().in_flight == 1
+                    match move home.release(move p, 2, .Success) {
+                        .Done => {}
+                        .Foreign(q) => {
+                            Permit.abandon(move q)
+                            assert false
+                        }
+                    }
+                }
+            }
+        }
+        .Shed(_) => assert false
+    }
+    assert Limiter.close(move home) == 0
+    assert Limiter.close(move other) == 0
+}
+
+test "two limiters with one id saturate at zero" {
+    let home = Limiter.new(fixed(7, 8))?
+    // An early exit would lose the first limiter, so close it on the way out.
+    errdefer close_early(move home)
+    let twin = Limiter.new(fixed(7, 8))?
+    match move home.acquire(0, .Low) {
+        .Granted(permit) => match move twin.release(move permit, 0, .Success) {
+            .Done => {}
+            .Foreign(p) => {
+                Permit.abandon(move p)
+                assert false
+            }
+        }
+        .Shed(_) => assert false
+    }
+    assert Limiter.close(move twin) == 0
+    assert Limiter.close(move home) == 1
+}
+
+test "an abandoned permit keeps its slot" {
+    let l = Limiter.new(fixed(1, 8))?
+    match move l.acquire(0, .Normal) {
+        .Granted(permit) => Permit.abandon(move permit)
+        .Shed(_) => assert false
+    }
+    assert l.snapshot().in_flight_of(.Normal) == 1
+    assert Limiter.close(move l) == 1
+}
+
+priv fn close_early(move l: Limiter) { let _ = Limiter.close(move l) }
+
+/// The error for a config, or `None` if a limiter accepts it.
+priv fn refused(c: Config) -> Option<ConfigError> {
+    match move (try Limiter.new(c)) {
+        .Ok(l) => {
+            let _ = Limiter.close(move l)
+            .None
+        }
+        .Err(e) => .Some(e)
+    }
+}
+
+test "bad configs are refused" {
+    assert refused(fixed(0, 4)) is .None
+    assert refused(fixed(0, LIMIT_CEILING)) is .None
+    assert refused(fixed(0, 3)) == .Some(.LimitOrder)
+    assert refused(Config { min_limit: 3, ..fixed(0, 8) }) == .Some(.LimitRange)
+    assert refused(Config { max_limit: LIMIT_CEILING + 1, ..fixed(0, 8) }) == .Some(.LimitRange)
+    assert refused(Config { max_limit: 7, ..fixed(0, 8) }) == .Some(.LimitOrder)
+    let full = Shares { critical: 250, high: 250, normal: 250, low: 250 }
+    assert refused(Config { shares: full, ..fixed(0, 8) }) is .None
+    assert refused(Config { shares: Shares { low: 251, ..full }, ..fixed(0, 8) }) == .Some(.SharesTooLarge)
+    let huge = Shares { critical: std.u64.MAX, high: std.u64.MAX, normal: 1, low: 1 }
+    assert refused(Config { shares: huge, ..fixed(0, 8) }) == .Some(.SharesTooLarge)
+}

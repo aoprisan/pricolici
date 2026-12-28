@@ -1,0 +1,13 @@
+// expect: ok
+// The control: if this stops compiling, the other files here prove nothing.
+namespace app
+
+pub fn handle(mut limiter: pricolici.Limiter, now_ns: u64) {
+    match move limiter.acquire(now_ns, .Normal) {
+        .Granted(permit) => match move limiter.release(move permit, now_ns, .Success) {
+            .Done => {}
+            .Foreign(stray) => pricolici.Permit.abandon(move stray)
+        }
+        .Shed(_) => {}
+    }
+}

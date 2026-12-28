@@ -1,0 +1,12 @@
+// expect: linear_not_consumed
+namespace app
+
+pub fn handle(mut limiter: pricolici.Limiter, now_ns: u64, cached: bool) -> pricolici.Released {
+    match move limiter.acquire(now_ns, .Normal) {
+        .Granted(permit) => {
+            if cached { return .Done }
+            limiter.release(move permit, now_ns, .Success)
+        }
+        .Shed(_) => .Done
+    }
+}

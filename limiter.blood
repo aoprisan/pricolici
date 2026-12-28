@@ -1,0 +1,94 @@
+/// The limiter and its permits.
+namespace pricolici
+
+/// The right to do one piece of work. Return it with [[Limiter.release]].
+///
+/// It is linear, so losing one or using it twice doesn't compile.
+pub linear struct Permit {
+    priv limiter: u64,
+    priv priority: Priority,
+}
+
+/// The priority this permit was granted at.
+pub fn Permit.priority(p: Permit) -> Priority { p.priority }
+
+/// Gives up on a permit without returning it. Its slot stays taken for the limiter's lifetime.
+///
+/// This is for a permit whose limiter can't be reached. Normal code should never need it.
+pub fn Permit.abandon(move p: Permit) {
+    let Permit { limiter: _, priority: _ } = move p
+}
+
+/// The answer to [[Limiter.acquire]].
+pub enum Admit {
+    Granted(Permit),
+    Shed(ShedReason),
+}
+
+/// The answer to [[Limiter.release]].
+pub enum Released {
+    /// The slot is free again.
+    Done,
+    /// The permit belongs to a limiter with another id. Nothing changed; here it is back.
+    Foreign(Permit),
+}
+
+/// Decides how much work may be in flight.
+///
+/// It is linear so that it can't be cloned: a copy would count the same permits twice. End it with
+/// [[Limiter.close]].
+pub linear struct Limiter {
+    priv id: u64,
+    priv algorithm: Algorithm,
+    priv limit: u64,
+    priv shares: Shares,
+    priv in_flight: [u64; 4],
+    priv sheds: [[u64; 4]; 3],
+}
+
+/// A limiter with nothing in flight.
+pub fn Limiter.new(config: Config) -> Limiter fails { ConfigError } {
+    check_config(config)?
+    Limiter {
+        id: config.id,
+        algorithm: config.algorithm,
+        limit: config.initial_limit,
+        shares: config.shares,
+        in_flight: [0; 4],
+        sheds: [[0; 4]; 3],
+    }
+}
+
+/// Asks to start one piece of work at `now_ns`. Never waits.
+///
+/// `now_ns` isn't used until the limiter measures latency.
+pub fn Limiter.acquire(mut l: Limiter, _now_ns: u64, priority: Priority) -> Admit {
+    let rank = priority.rank()
+    if refusal(l.limit, l.shares, l.in_flight, priority) is .Some(reason) {
+        let row = shed_index(reason)
+        l.sheds[row][rank] = std.u64.saturating_add(l.sheds[row][rank], 1)
+        return .Shed(reason)
+    }
+    l.in_flight[rank] += 1
+    .Granted(Permit { limiter: l.id, priority })
+}
+
+/// Returns a permit at `now_ns`, with how the work ended.
+///
+/// `now_ns` and `outcome` aren't used until an algorithm learns from them.
+pub fn Limiter.release(mut l: Limiter, move p: Permit, _now_ns: u64, _outcome: Outcome) -> Released {
+    if p.limiter != l.id { return .Foreign(move p) }
+    let Permit { limiter: _, priority } = move p
+    let rank = priority.rank()
+    // Only a permit from another limiter with the same id can find this at zero already.
+    l.in_flight[rank] = std.u64.saturating_sub(l.in_flight[rank], 1)
+    .Done
+}
+
+/// Ends the limiter and returns how many permits were still out.
+///
+/// Those permits have no limiter to go back to: [[Permit.abandon]] them.
+pub fn Limiter.close(move l: Limiter) -> u64 {
+    let Limiter { id: _, algorithm: _, limit: _, shares: _, in_flight, sheds: _ } = move l
+    total(in_flight)
+}

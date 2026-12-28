@@ -1,0 +1,136 @@
+/// An exhaustive model of admission, and the real limiter checked against it.
+namespace pricolici
+
+/// Permits out, by priority.
+@derive(Copy, Eq, Hash, Show)
+priv struct Out { n: [u64; 4] }
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Act { Ask(u64), Return(u64) }
+
+/// A limit of 8 with shares 250, 250, 0 and 0. The floors and the pool are written out by hand, and
+/// admission is counted in pool slots, so this doesn't repeat the code it checks.
+@derive(Copy)
+priv struct Slots { floors: [u64; 4], pool: u64 }
+
+priv const LIMIT: u64 = 8
+
+priv fn slots() -> Slots { Slots { floors: [2, 2, 1, 1], pool: 2 } }
+
+priv fn grants(m: Slots, s: Out, rank: u64) -> bool {
+    let borrowed: u64 = 0
+    for i in 0..PRIORITY_COUNT { borrowed += std.u64.saturating_sub(s.n[i], m.floors[i]) }
+    s.n[rank] < m.floors[rank] || borrowed < m.pool
+}
+
+impl verify.Model<Out, Act> for Slots {
+    fn init(_m: Self, mut out: Vec<Out>) { out.push(Out { n: [0; 4] }) }
+
+    fn actions(_m: Self, s: Out, mut out: Vec<Act>) {
+        for rank in 0..PRIORITY_COUNT {
+            out.push(.Ask(rank))
+            if s.n[rank] > 0 { out.push(.Return(rank)) }
+        }
+    }
+
+    fn step(m: Self, s: Out, a: Act) -> Option<Out> {
+        let next = s
+        match a {
+            .Ask(rank) => if grants(m, s, rank) { next.n[rank] += 1 }
+            .Return(rank) => {
+                if s.n[rank] == 0 { return .None }
+                next.n[rank] -= 1
+            }
+        }
+        .Some(next)
+    }
+
+    fn check(m: Self, s: Out, mut broken: Vec<verify.FailureId>) {
+        if total(s.n) > LIMIT { broken.push(verify.FailureId.invariant("state", .Custom("over_limit"))) }
+        // Whatever the others hold, a priority below its floor still finds a slot.
+        for rank in 0..PRIORITY_COUNT {
+            if s.n[rank] < m.floors[rank] && total(s.n) >= LIMIT {
+                broken.push(verify.FailureId.invariant("state", .Custom("starved")))
+            }
+        }
+    }
+}
+
+impl verify.Named<Act> for Slots {
+    fn action_name(_m: Self, a: Act) -> str {
+        match a {
+            .Ask(_) => "ask"
+            .Return(_) => "return"
+        }
+    }
+}
+
+/// The real limiter. `verify` can't hold a linear value, so this keeps the actions so far and replays
+/// them on a fresh limiter to see where they lead.
+priv struct Replay { log: Vec<Act> }
+
+/// What an honest limiter can't report, so any mismatch fails.
+priv fn wrong() -> Out { Out { n: [std.u64.MAX; 4] } }
+
+priv fn replay(log: [Act]) -> Out {
+    let config = Config {
+        id: 1, algorithm: .Fixed, initial_limit: LIMIT, min_limit: 4, max_limit: LIMIT,
+        shares: Shares { critical: 250, high: 250, normal: 0, low: 0 },
+    }
+    let l = Limiter.new(config) catch { ConfigError.LimitRange | ConfigError.LimitOrder | ConfigError.SharesTooLarge => { return wrong() } }
+    // One list of permits for each priority.
+    let held = Vec.new_linear<Vec<Permit>>()
+    for _ in 0..PRIORITY_COUNT { held.push_linear(Vec.new_linear<Permit>()) }
+    let honest = true
+    for a in log {
+        match a {
+            .Ask(rank) => match move l.acquire(0, Priority.from_rank(rank) ?? .Low) {
+                .Granted(permit) => held[rank].push_linear(move permit)
+                .Shed(_) => {}
+            }
+            .Return(rank) => match move (try held[rank].pop_linear()) {
+                .Ok(permit) => match move l.release(move permit, 0, .Success) {
+                    .Done => {}
+                    .Foreign(p) => {
+                        Permit.abandon(move p)
+                        honest = false
+                    }
+                }
+                .Err(_) => honest = false
+            }
+        }
+    }
+    let s = l.snapshot()
+    let seen = Out { n: [held[0].len(), held[1].len(), held[2].len(), held[3].len()] }
+    for rank in 0..PRIORITY_COUNT {
+        honest = honest && s.in_flight_of(Priority.from_rank(rank) ?? .Low) == seen.n[rank]
+    }
+    honest = honest && s.in_flight == total(seen.n)
+    Vec.drain_with(move held) { move permits => honest = give_back(mut l, move permits) && honest }
+    honest = Limiter.close(move l) == 0 && honest
+    if honest { seen } else { wrong() }
+}
+
+impl verify.Sut<Out, Act> for Replay {
+    fn reset(mut sut: Self) { sut.log.clear() }
+
+    fn apply(mut sut: Self, a: Act) fails { verify.Refused } {
+        if a is .Return(rank) && replay(sut.log).n[rank] == 0 { fail verify.Refused {} }
+        sut.log.push(a)
+    }
+
+    fn observe(sut: Self) -> Out { replay(sut.log) }
+}
+
+test "in-flight equals the permits out, in every reachable state" {
+    let spec = verify.spec<Slots, Out, Act>(slots())
+    let space = spec.explore(.{ name: "admission" })
+    let sut = Replay { log: [] }
+    spec.conform(space, mut sut, .{ name: "admission" })
+}
+
+test "the model notices a pool that is one slot too big" {
+    let mutant = verify.spec<Slots, Out, Act>(Slots { pool: 3, ..slots() })
+    let proof = mutant.try_explore(.{ name: "admission" }).verdict
+    verify.breaks("big_pool", proof, .{}).assert_caught()
+}

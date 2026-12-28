@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Compiles each file here as a separate package that depends on pricolici, and expects the error code
+# on its first line. `blood test` can't express "this must not compile".
+set -euo pipefail
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/core" "$work/app"
+for f in *.blood; do
+    case $f in *_tests.blood | package.blood) ;; *) cp "$f" "$work/core/" ;; esac
+done
+pin=$(sed -n 's/^ *toolchain: \("[^"]*"\).*/\1/p' package.blood)
+echo "Workspace { members: [\"core\", \"app\"], toolchain: $pin }" > "$work/workspace.blood"
+echo 'Package { name: "pricolici", caps: [] }' > "$work/core/package.blood"
+echo 'Package { name: "app", caps: [], deps: [Dep { name: "pricolici", caps: [] }] }' > "$work/app/package.blood"
+
+bad=0
+for f in refusals/*.blood; do
+    want=$(sed -n '1s|^// expect: ||p' "$f")
+    cp "$f" "$work/app/app.blood"
+    if out=$(cd "$work" && blood check --all-errors 2>&1); then got=ok
+    else got=$(grep -oE 'rejected [a-z_:]+[a-z]' <<<"$out" | cut -d' ' -f2 | sort -u | paste -sd' '); fi
+    if [ -n "$want" ] && [ "$got" = "$want" ]; then
+        echo "ok: $(basename "$f" .blood): $got"
+    else
+        echo "FAIL: $f: expected ${want:-an expect line}, got ${got:-no code}"
+        echo "$out"
+        bad=1
+    fi
+    if [ "${1:-}" = "$(basename "$f" .blood)" ]; then echo "$out"; fi
+done
+exit $bad

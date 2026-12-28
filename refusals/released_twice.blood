@@ -1,0 +1,8 @@
+// expect: use_after_move
+namespace app
+
+pub fn handle(mut limiter: pricolici.Limiter, move permit: pricolici.Permit) -> pricolici.Released {
+    let first = limiter.release(move permit, 0, .Success)
+    if first is .Done { return move first }
+    limiter.release(move permit, 0, .Success)
+}

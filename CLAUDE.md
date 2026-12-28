@@ -31,7 +31,7 @@ An adaptive concurrency limiter library for Blood. Read DESIGN.md before changin
 ## Done means
 
 `blood check --all-errors && blood test && blood lint`, with the real summary lines shown. `just`
-runs all three, plus the purity search.
+runs all three, plus the purity search and the compile-fail cases in `refusals/`.
 
 ## Phases: stop after each for review
 

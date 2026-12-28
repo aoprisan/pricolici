@@ -1,0 +1,31 @@
+/// The admission rule: a pure function of the limit, the shares and what is in flight.
+namespace pricolici
+
+/// Slots reserved for `p`. The four floors never add up to more than `limit`, when `limit` is at least
+/// 4 and the shares passed [[check_config]].
+priv fn floor_of(limit: u64, shares: Shares, p: Priority) -> u64 {
+    1 + std.u64.saturating_sub(limit, PRIORITY_COUNT) * shares.of(p) / 1000
+}
+
+priv fn total(in_flight: [u64; 4]) -> u64 {
+    let sum: u64 = 0
+    for n in in_flight { sum += n }
+    sum
+}
+
+/// Why `p` can't be admitted now, or `None` if it can.
+priv fn refusal(limit: u64, shares: Shares, in_flight: [u64; 4], p: Priority) -> Option<ShedReason> {
+    let n = total(in_flight)
+    if n >= limit { return .Some(.LimitReached) }
+    let mine = p.rank()
+    if in_flight[mine] < floor_of(limit, shares, p) { return .None }
+    // Over its floor, so it needs a pool slot: one that isn't reserved for anybody else.
+    let reserved: u64 = 0
+    for rank in 0..PRIORITY_COUNT {
+        if rank != mine {
+            let floor = floor_of(limit, shares, Priority.from_rank(rank) ?? .Low)
+            reserved += std.u64.saturating_sub(floor, in_flight[rank])
+        }
+    }
+    if n + reserved < limit { .None } else { .Some(.ShareExhausted) }
+}

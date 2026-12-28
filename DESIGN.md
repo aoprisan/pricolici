@@ -1,11 +1,12 @@
 # Design
 
-Status: proposal, for review at the end of Phase 0. No limiter exists yet. Numbers marked
-*provisional* are starting points that nobody has measured.
+Status: Phase 1 is built: permits, the Fixed limiter, priorities and the snapshot. The sections on time,
+windows, adaptive algorithms and modes are still plans. Numbers marked *provisional* are starting points
+that nobody has measured.
 
 ## API
 
-These signatures type-check on Blood 0.0.25 with stub bodies.
+`mode` arrives in Phase 3. The rest exists.
 
 ```blood
 pub enum Priority { Critical, High, Normal, Low }
@@ -13,7 +14,7 @@ pub enum Outcome { Success, Overload, Ignored }
 pub enum Mode { Normal, Degraded, Shedding }
 pub enum ShedReason { LimitReached, ShareExhausted, ModeShedding }
 
-pub linear struct Permit { priv limiter: u64, priv started_ns: u64, priv priority: Priority }
+pub linear struct Permit { priv limiter: u64, priv priority: Priority }
 pub enum Admit { Granted(Permit), Shed(ShedReason) }
 pub enum Released { Done, Foreign(Permit) }
 
@@ -29,7 +30,9 @@ pub fn Permit.abandon(move p: Permit)          // gives up on a permit, on purpo
 ```
 
 `Snapshot` holds the limit, in-flight count (total and by priority), mode, recent and baseline
-latency, and sheds by reason and priority. Counters saturate.
+latency, and sheds by reason and priority. Counters saturate. Phase 1 leaves out the mode and latencies,
+and permits don't record their start time yet, because nothing would read them. For the same reason
+`acquire` and `release` ignore `now_ns` and the outcome.
 
 `Config` holds an `id`, the algorithm, the initial, minimum and maximum limit, the shares, the window,
 the mode thresholds and the probe slots. `Limiter.new` rejects a bad one with a `ConfigError`, so no
@@ -229,10 +232,10 @@ Tried on 0.0.25, from a separate package:
 | Hold permits in a type passed to `verify`'s `conform` | refused: it needs `Discard` |
 
 - `caps: []` doesn't prove that the core has no clock, so `just lint` also searches for ambient calls.
-- The Phase 1 conformance test will keep a log of actions and replay it on a fresh limiter, because the
-  tested type can't hold permits.
-- `blood test` has no compile-fail test that we found. The leak example will be a script that runs
-  `blood check` on a bad package and expects `linear_not_consumed`.
+- The conformance test keeps a log of actions and replays it on a fresh limiter, because the tested type
+  can't hold permits.
+- `blood test` has no compile-fail test that we found, so `refusals/check.sh` compiles each bad file as
+  a separate package and expects a specific error code.
 
 ## Later phases
 
@@ -288,18 +291,19 @@ Two of its findings are warnings for this design:
   overload back, and so on. DAGOR adds 128 user levels for this. Four priorities are coarse, so this is
   the risk described under "Recovery from Shedding".
 
-## Open questions
+## Decisions
 
-1. **Linear limiter:** accept having to call `close` to make cloning impossible? *Proposed: yes.*
-2. **Wrong limiter:** hand the permit back as `Foreign`, with `Permit.abandon` as the way out?
-   *Proposed: yes.* It means every `release` is matched.
-3. **`min_limit >= 4`:** accept it so that every priority has a slot? A limit of 1 can't reserve
-   anything for Low. *Proposed: yes.*
-4. **Reserved slots:** may they sit idle? Lending them out uses capacity better but breaks the promise
-   to Low. *Proposed: reserve.*
-5. **Demo:** also run a second scenario that removes workers, chosen now, before any results?
-   *Proposed: yes, and report both.*
-6. **Fixed in the demo:** with modes and priorities on, so that only the algorithm differs? *Proposed:
-   yes, plus a plain Fixed for reference.*
-7. **Queue time:** should `release` also accept an optional queue time, which DAGOR found more
-   reliable than latency? *Proposed: not yet.* Decide before Phase 3.
+Accepted as proposed at the end of Phase 0.
+
+1. **Linear limiter:** callers have to call `close`, and in return cloning is impossible.
+2. **Wrong limiter:** `release` hands the permit back as `Foreign`, with `Permit.abandon` as the way
+   out. Every `release` is therefore matched.
+3. **`min_limit >= 4`,** so that every priority has a slot. A limit of 1 couldn't reserve anything for
+   Low.
+4. **Reserved slots** may sit idle. Lending them out would use capacity better, but break the promise to
+   Low.
+5. **Demo:** a second scenario removes workers. It was chosen before any results, and both are reported.
+6. **Fixed in the demo** runs with modes and priorities on, so that only the algorithm differs, plus a
+   plain Fixed for reference.
+7. **Queue time:** `release` doesn't accept one yet, though DAGOR found it more reliable than latency.
+   To be decided before Phase 3.

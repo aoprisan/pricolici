@@ -1,0 +1,4 @@
+// expect: not_copyable
+namespace app
+
+pub fn copy(limiter: pricolici.Limiter) -> pricolici.Limiter { limiter.clone() }
