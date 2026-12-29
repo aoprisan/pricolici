@@ -38,7 +38,7 @@ refusals:
 demo seed="1":
     @blood run --release demo.main -- {{seed}}
 
-# Compares every limiter over 20 seeds in 8 settings, and rewrites RESULTS.md. Takes a few minutes.
+# Compares every limiter over 20 seeds in 8 settings, and rewrites RESULTS.md.
 results:
     #!/usr/bin/env bash
     set -euo pipefail

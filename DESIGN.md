@@ -1,7 +1,7 @@
 # Design
 
-Status: Phases 1 to 3 are built: permits, priorities, the snapshot, windows, the Fixed, AIMD and Gradient
-algorithms, and modes. The simulator, demo, HTTP adapter and shared limiter are plans. Numbers marked
+Status: Phases 1 to 4 are built: permits, priorities, the snapshot, windows, the Fixed, AIMD and Gradient
+algorithms, modes, and the simulator and demo. The HTTP adapter and shared limiter are plans. Numbers marked
 *provisional* are starting points that nobody has measured.
 
 ## API
@@ -319,7 +319,7 @@ workers, 900 requests/s, 100 ms deadline, five seeds of 60 s for each limit, not
 
 **Prediction, before the demo exists:** when service time triples, Gradient won't beat a well-chosen
 Fixed limit, and may lose while its baseline catches up. Adaptive should win when Fixed was set too
-high, or when the backend loses far more workers. Phase 4 will report whichever happens.
+high, or when the backend loses far more workers.
 
 ## The comparison
 
@@ -342,6 +342,43 @@ This plan was committed before the first comparison was run. Results are in [RES
 - **Winning** means having more good answers on at least 15 of the 20 seeds. Chance alone does that less
   than 5% of the time (two-sided sign test). Anything else is a tie. There are many comparisons and no
   correction for that, so a small gap that just wins isn't strong evidence.
+
+### What it found
+
+Good answers, in % of all requests. The verdict compares Gradient with Fixed 20, both with modes, seed by
+seed:
+
+| Trouble | Requests/s | Fixed 20 | Gradient | Verdict | Fixed 20, no modes | Gradient, no modes |
+|---|---|---|---|---|---|---|
+| Slower | 300 | 90.3 | 89.7 | tie | 97.5 | 93.7 |
+| Slower | 600 | 76.4 | 80.0 | Gradient wins | 83.3 | 82.0 |
+| Slower | 900 | 71.1 | 68.8 | Fixed wins | 75.5 | 76.5 |
+| Slower | 1500 | 49.3 | 50.4 | Gradient wins | 51.0 | 50.9 |
+| Fewer workers | 300 | 89.3 | 90.6 | tie | 98.1 | 97.7 |
+| Fewer workers | 600 | 77.0 | 80.5 | Gradient wins | 82.9 | 83.1 |
+| Fewer workers | 900 | 71.7 | 69.3 | Fixed wins | 75.2 | 76.9 |
+| Fewer workers | 1500 | 49.4 | 50.1 | Gradient wins | 50.8 | 51.1 |
+
+1. **Adaptive doesn't clearly beat a well-chosen Fixed limit.** Gradient wins four settings, loses two and
+   ties two. For Critical requests it loses seven of eight.
+2. **The simplest limiter did better than either.** Fixed 20 without modes has more good answers than
+   Gradient with modes in all eight, by 0.6 to 7.8 points.
+3. **Modes are a trade, not an improvement.** They cost 0.5 to 8.8 points of good answers, and protect
+   Critical. With seven workers gone at 900 requests/s, Fixed 20 answers 98.2% of Critical requests during
+   the trouble with modes, and 41.0% without.
+4. **A bad Fixed limit is much worse than any of these.** Fixed 100 without modes answered almost nothing
+   in time during the trouble at 600 requests/s and above. Modes rescue most of its Critical requests.
+5. **Gradient with modes sheds a healthy service.** At 900 requests/s, before any trouble, it answers 88.3%
+   against 99.1% without modes. Its limit settles near 40, ordinary swings in latency then reach the
+   Degraded threshold, and Low loses its pool. This is a fault, not a trade.
+
+The prediction was half right. Without modes, Gradient indeed doesn't gain when service time triples. With
+modes it wins at two loads, because Fixed 20 spends more time in Shedding. Losing workers wasn't the clear
+win for Gradient that it predicted either. Whether Gradient recovers from a badly chosen start wasn't
+tested here, since it started at 20.
+
+Points 2 to 4 compare averages, and "wins" was only defined against Fixed 20 with modes. Nothing has been
+changed in response to these results.
 
 Not simulated: retries, callers that use Degraded to send cheaper requests, and several limiters in front of
 one backend.
@@ -453,4 +490,9 @@ Accepted as proposed at the end of Phase 0.
 ## Open questions
 
 1. **Swinging modes:** should Shedding let in more a little at a time, as DAGOR does, instead of all or
-   nothing? It would recover some of the lost throughput. Better decided after the Phase 4 comparison.
+   nothing? The comparison shows what all or nothing costs.
+2. **Degraded while healthy:** latency alone puts a healthy but busy service into Degraded (finding 5).
+   Should Degraded need overloads, or refusals at the limit, as well?
+
+Any change made because of the comparison has to be judged on seeds and loads that weren't used to find the
+problem, with both sets of results reported.

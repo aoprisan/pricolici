@@ -5,5 +5,6 @@ measures and the meaning of "wins" are in [DESIGN.md](DESIGN.md#the-comparison),
 first run.
 
 It is a simulation, not production traffic. "Good" is the share of all requests answered within 100 ms,
-over the whole run and in each part of it. "Shed" is the share refused. Each row adds up 20 seeds.
+over the whole run and in each part of it. "Shed" is the share refused. Each row adds up 20 seeds. A caller
+who gives up counts as 100 ms in the p99. An entry can lose most seeds and still have a slightly better sum.
 

@@ -20,10 +20,41 @@ function that consumes it (`close(move x)`, `send(move x)`), or return it
 So does returning early while holding one, releasing one twice, or making one up. `just refusals`
 [checks each case](refusals).
 
-**Status: Phase 3 of 6.** The limit adapts and the limiter changes form, but there is no demo yet, and
-nobody has shown that adapting beats a fixed limit. [DESIGN.md](DESIGN.md) has the plan. Blood is
-pre-alpha, and so is this. Evidence for how well it works will come from simulation, not production
-traffic.
+**Pre-alpha: Phase 4 of 6.** Blood is pre-alpha too. All evidence here comes from simulation, not
+production traffic.
+
+## The demo
+
+`just demo` runs a simulated backend with ten workers and a queue. Partway through its service time triples,
+or seven workers disappear, and then it recovers. It shows Fixed and Gradient on the same traffic, over
+time. Part of the output, at 900 requests/s:
+
+```
+Workers drop from 10 to 3 from 40 s to 80 s. 900 requests/s, seed 1.
+good: % of requests answered within 100 ms. p99: ms. shed: % by priority.
+
+Fixed 20
+   time  limit  mode       good    p99   shed: critical   high normal    low
+   35 s     20  Normal     97.0   46.7             1.9    2.3    3.3    3.0
+   40 s     20  Shedding   27.7   76.8             2.3   77.8   79.8   83.0
+   45 s     20  Shedding   28.1   75.3             1.0   79.2   79.1   80.9
+   75 s     20  Shedding   28.9   85.6             1.7   77.2   78.2   80.2
+   80 s     20  Degraded   56.6   45.5             0.0   31.9   35.1   75.4
+   85 s     20  Normal     88.7   49.4             0.9    1.5    1.7   33.7
+   90 s     20  Normal     96.6   50.6             1.6    3.0    3.2    4.2
+```
+
+**Adapting doesn't clearly beat a well-chosen fixed limit.** Over 20 seeds and 8 settings, Gradient gave
+more good answers than Fixed in four, fewer in two, and tied two. The simplest choice, a fixed limit of
+twice the workers with modes off, gave more than Gradient with modes in all eight.
+
+What modes do is protect critical work. In the setting above, 98% of critical requests were answered in time
+during the trouble, against 41% with modes off. The price is fewer good answers overall.
+
+[RESULTS.md](RESULTS.md) has every number, and [DESIGN.md](DESIGN.md#the-comparison) the method, which was
+fixed before the first run, and the faults it found.
+
+## The name
 
 The pricolici is a shapeshifting undead wolf from Romanian folklore. Here, a server changes form under
 load:
@@ -77,5 +108,7 @@ let still_out = pricolici.Limiter.close(move limiter)
 Needs Blood 0.0.25, Clang 16+ and [just](https://github.com/casey/just).
 
 ```sh
-just        # check, test, lint and refusals
+just          # check, test, lint and refusals
+just demo 7   # the demo, with seed 7
+just results  # rewrites RESULTS.md, over 20 seeds
 ```
