@@ -36,20 +36,21 @@ priv fn refusal(
     if n + reserved < limit { .None } else { .Some(.ShareExhausted) }
 }
 
-/// Why `p` can't be admitted in this mode, or `None` if it can. `usual` is what [[refusal]] says.
+/// Why `p` can't be admitted in this mode, or `None` if it can. `usual` is what [[refusal]] says, and `room`
+/// is how much work that isn't critical Shedding lets in.
 priv fn refusal_in(
-    mode: Mode, probe_slots: u64, usual: Option<ShedReason>, floor: u64, in_flight: [u64; 4], p: Priority,
+    mode: Mode, room: u64, usual: Option<ShedReason>, floor: u64, in_flight: [u64; 4], p: Priority,
 ) -> Option<ShedReason> {
     if usual is .Some(.LimitReached) { return usual }
     match mode {
         .Normal => usual
         // Low has no pool, only its floor.
         .Degraded => if p == .Low && in_flight[p.rank()] >= floor { .Some(.ShareExhausted) } else { usual }
-        // Floors are suspended: critical work may use the whole limit, and the rest only probes.
+        // Floors are suspended: critical work may use the whole limit, and the rest only its room.
         .Shedding => {
             if p == .Critical { return if usual is .Some(.Testing) { usual } else { .None } }
-            let probes = total(in_flight) - in_flight[Priority.rank(.Critical)]
-            if probes < probe_slots { .None } else { .Some(.ModeShedding) }
+            let others = total(in_flight) - in_flight[Priority.rank(.Critical)]
+            if others < room { .None } else { .Some(.ModeShedding) }
         }
     }
 }

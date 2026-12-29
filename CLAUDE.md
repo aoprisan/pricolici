@@ -27,8 +27,8 @@ An adaptive concurrency limiter library for Blood. Read DESIGN.md before changin
 - Look up signatures with `blood map --sig` before calling anything.
 - The library is in `core/`, and the simulator and demo in `demo/`. The pin stays in `workspace.blood`:
   0.0.25 refuses `toolchain` in a member's manifest.
-- `just results` rewrites RESULTS.md. Run it after any change to the core that could alter decisions, and
-  commit whatever it says.
+- `just results` rewrites RESULTS.md, and `just judge` RESULTS-modes.md. Run both after any change to the
+  core that could alter decisions, and commit whatever it says.
 
 ## Done means
 

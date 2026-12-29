@@ -85,12 +85,13 @@ pub struct WindowConfig {
     pub clock_slack_ns: u64 = 1_000_000_000,
 }
 
-/// A level that either signal can reach.
+/// A level that the signals can reach.
 @derive(Copy, Eq, Show)
 pub struct Threshold {
     /// Overloads, in thousandths of a window's results.
     pub overload: u64,
-    /// The window's latency, in thousandths of the baseline. 1000 is normal.
+    /// The window's latency, in thousandths of the baseline. 1000 is normal. It only counts while
+    /// overloads and refusals at the limit, taken together, have also reached `overload`.
     pub latency: u64,
 }
 
@@ -108,8 +109,8 @@ pub struct ModeConfig {
     pub leave_shedding: Threshold = Threshold { overload: 100, latency: 2500 },
     /// A mode lasts at least this long before it gets better. At most one hour.
     pub min_dwell_ns: u64 = 5_000_000_000,
-    /// In Shedding, how many requests that aren't critical may be in flight. At least 1, since they may
-    /// be the only way to notice that the backend is healthy again.
+    /// The least room that Shedding leaves for work that isn't critical. At least 1, since it may be the
+    /// only way to notice that the backend is healthy again.
     pub probe_slots: u64 = 2,
 }
 

@@ -60,6 +60,10 @@ pub linear struct Limiter {
     priv mode: Mode,
     /// How long the mode has lasted.
     priv mode_ns: u64,
+    /// Requests refused at the limit in this window. Those that a mode or a drain test refused don't count.
+    priv refused: u64,
+    /// In Shedding, how much work that isn't critical may be in flight.
+    priv room: u64,
     priv in_flight: [u64; 4],
     priv sheds: [[u64; 4]; 4],
 }
@@ -83,6 +87,8 @@ pub fn Limiter.new(config: Config) -> Limiter fails { ConfigError } {
         modes: config.modes.clone(),
         mode: .Normal,
         mode_ns: 0,
+        refused: 0,
+        room: 0,
         in_flight: [0; 4],
         sheds: [[0; 4]; 4],
     }
@@ -135,7 +141,9 @@ priv fn close_window(mut l: Limiter) {
             l.cuts = std.u64.wrapping_add(l.cuts, 1)
         }
     }
+    let probe_slots: u64 = 1
     let mode = if l.modes is .Some(c) {
+        probe_slots = c.probe_slots
         let latency = if recent_ns is .Some(ns) {
             Option.Some(latency_ratio(ns, l.latency.baseline))
         } else {
@@ -143,19 +151,23 @@ priv fn close_window(mut l: Limiter) {
         }
         let signals = Signals {
             overload: overload_share(w),
+            pressure: pressure_of(w, l.refused),
             latency,
             may_worsen: w.results >= l.window_config.min_samples || is_busy(w, limit),
             may_improve: resting,
         }
-        next_mode(l.mode, l.mode_ns >= c.min_dwell_ns, signals, c)
+        if l.mode == .Shedding { l.room = next_room(l.room, limit, signals, c) }
+        next_mode(l.mode, l.mode_ns >= c.min_dwell_ns, l.room >= limit, signals, c)
     } else {
         l.mode
     }
     if mode != l.mode {
         l.mode = mode
         l.mode_ns = 0
+        l.room = std.num.max(limit / 2, probe_slots)
     }
     l.window = Window { peak: total(l.in_flight) }
+    l.refused = 0
     if busy && drain_is_due(l) { start_drain(mut l.drain) }
 }
 
@@ -184,12 +196,16 @@ pub fn Limiter.acquire(mut l: Limiter, now_ns: u64, priority: Priority) -> Admit
     let rank = priority.rank()
     let limit = slots_of(l)
     let usual = refusal(limit, width_of(l), l.shares, l.in_flight, priority)
-    let probe_slots = if l.modes is .Some(c) { c.probe_slots } else { 0 }
     let floor = floor_of(limit, l.shares, priority)
-    if refusal_in(l.mode, probe_slots, usual, floor, l.in_flight, priority) is .Some(reason) {
+    // Critical work keeps its reserved slots even when the room is wide.
+    let room = std.num.min(l.room, limit - floor_of(limit, l.shares, .Critical))
+    if refusal_in(l.mode, room, usual, floor, l.in_flight, priority) is .Some(reason) {
         let row = shed_index(reason)
         l.sheds[row][rank] = std.u64.saturating_add(l.sheds[row][rank], 1)
-        if usual is .Some(_) && reason != .ModeShedding { l.window.shed = true }
+        if usual is .Some(_) && reason != .ModeShedding {
+            l.window.shed = true
+            if reason != .Testing { l.refused = std.u64.saturating_add(l.refused, 1) }
+        }
         return .Shed(reason)
     }
     l.in_flight[rank] += 1

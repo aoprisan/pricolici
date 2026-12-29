@@ -38,3 +38,25 @@ test "traffic depends on the seed and nothing else" {
     assert a[0].at_ns != c[0].at_ns
     assert traffic_for(std.u64.MAX, 300).len() > 0
 }
+
+test "judging needs a complete set of counts, from the same traffic" {
+    let old = ""
+    let new = ""
+    for s in ["slower", "fewer"] {
+        for load in FRESH_LOADS {
+            for e in 0..judged().len() {
+                for seed in 0..SEEDS {
+                    old.push("old $s $load $e $seed 100 50 10 5 40 30\n")
+                    new.push("new $s $load $e $seed 100 60 10 4 40 40\n")
+                }
+            }
+        }
+    }
+    let text = judge("$old$new") ?? ""
+    assert text.contains("| Slower, 450/s | 50.0 | 60.0 | **wins** +10.0 (20 of 20) | 50.0 | 40.0 |")
+    assert text.contains("| 40.0 | **loses** -10.0 (0 of 20) | 75.0 | 100.0 |\n")
+    assert judge(old) is .None
+    assert judge("$old$new$new") is .None
+    assert judge("nonsense") is .None
+    assert judge("$old${new.replace(" 100 60 ", " 101 60 ")}") is .None
+}

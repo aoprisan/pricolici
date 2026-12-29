@@ -53,3 +53,20 @@ results:
         for s in slower fewer; do for load in 300 600 900 1500; do cat "$work/$s-$load"; done; done
     } > "$work/all"
     cp "$work/all" RESULTS.md
+
+# Compares the modes of an older commit with today's on fresh seeds, and rewrites RESULTS-modes.md.
+judge old="021729e":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    mkdir "$work/src"
+    git archive {{old}} core | tar x -C "$work/src"
+    cp -r demo workspace.blood package.lock "$work/src/"
+    (cd "$work/src" && blood build --release demo.main -o "$work/old")
+    blood build --release demo.main -o "$work/new"
+    for v in old new; do for s in slower fewer; do for load in 450 750 1200 2000; do
+        echo "$v $s $load"
+    done; done; done | xargs -P "$(nproc)" -L 1 bash -c '"$0/$1" raw "$2" "$3" | sed "s/^/$1 /" > "$0/$1-$2-$3"' "$work"
+    cat "$work"/old-* "$work"/new-* | "$work/new" judge > "$work/tables"
+    cat demo/judge-head.md "$work/tables" > RESULTS-modes.md

@@ -6,6 +6,8 @@ namespace pricolici
 priv struct Signals {
     /// Overloads, in thousandths of the results.
     overload: u64,
+    /// Overloads and requests refused at the limit, in thousandths of the results and those refusals.
+    pressure: u64,
     /// Recent latency, in thousandths of the baseline. `None` if the window measured no latency.
     latency: Option<u64>,
     /// Whether there is enough evidence to get worse. One timeout on an idle service isn't.
@@ -15,11 +17,18 @@ priv struct Signals {
     may_improve: bool,
 }
 
-/// Overloads in thousandths of the results. Huge counts are scaled down first, so nothing overflows.
-priv fn overload_share(w: Window) -> u64 {
-    if w.results == 0 { return 0 }
-    let scale = w.results / 1_000_000_000 + 1
-    w.overloads / scale * 1000 / (w.results / scale)
+/// `n` in thousandths of `all`. Huge counts are scaled down first, so nothing overflows.
+priv fn share_of(n: u64, all: u64) -> u64 {
+    if all == 0 { return 0 }
+    let scale = all / 1_000_000_000 + 1
+    n / scale * 1000 / (all / scale)
+}
+
+priv fn overload_share(w: Window) -> u64 { share_of(w.overloads, w.results) }
+
+/// The share of requests that failed or were turned away because there was too much work.
+priv fn pressure_of(w: Window, refused: u64) -> u64 {
+    share_of(std.u64.saturating_add(w.overloads, refused), std.u64.saturating_add(w.results, refused))
 }
 
 /// `recent_ns` in thousandths of the baseline, which is in 1/64ths of a nanosecond.
@@ -27,13 +36,29 @@ priv fn latency_ratio(recent_ns: u64, baseline: u64) -> u64 {
     recent_ns * BASELINE_UNIT * 1000 / std.num.max(baseline, 1)
 }
 
-/// Whether either signal has reached its threshold.
-priv fn reaches(s: Signals, t: Threshold) -> bool { s.overload >= t.overload || (s.latency ?? 0) >= t.latency }
+/// Whether the signals have reached a threshold: by overloads, or by latency under pressure.
+///
+/// High latency alone isn't an overload. If the answers still arrive and nobody is turned away, there is
+/// nothing to protect, and refusing work would only do harm.
+priv fn reaches(s: Signals, t: Threshold) -> bool {
+    s.overload >= t.overload || ((s.latency ?? 0) >= t.latency && s.pressure >= t.overload)
+}
 
-/// The mode after a window. `dwelt` says whether the current mode has lasted `min_dwell_ns`.
+/// In Shedding, how much work that isn't critical may be in flight after this window.
+///
+/// The room halves while the signals are bad, down to the probes. Otherwise it grows by a twentieth of the
+/// limit, up to the limit. DAGOR also cuts quickly and grows slowly.
+priv fn next_room(room: u64, limit: u64, s: Signals, c: ModeConfig) -> u64 {
+    if reaches(s, c.leave_shedding) { return std.num.max(room / 2, c.probe_slots) }
+    if !s.may_improve { return room }
+    std.num.max(std.num.min(room + std.num.max(limit / 20, 1), limit), c.probe_slots)
+}
+
+/// The mode after a window. `open` says whether Shedding has given back all of the limit, and `dwelt`
+/// says whether the current mode has lasted `min_dwell_ns`.
 ///
 /// Getting worse is immediate. Getting better takes one step at a time, and waits.
-priv fn next_mode(mode: Mode, dwelt: bool, s: Signals, c: ModeConfig) -> Mode {
+priv fn next_mode(mode: Mode, dwelt: bool, open: bool, s: Signals, c: ModeConfig) -> Mode {
     if s.may_worsen {
         if reaches(s, c.enter_shedding) { return .Shedding }
         if mode == .Normal && reaches(s, c.enter_degraded) { return .Degraded }
@@ -42,6 +67,6 @@ priv fn next_mode(mode: Mode, dwelt: bool, s: Signals, c: ModeConfig) -> Mode {
     match mode {
         .Normal => .Normal
         .Degraded => if reaches(s, c.leave_degraded) { .Degraded } else { .Normal }
-        .Shedding => if reaches(s, c.leave_shedding) { .Shedding } else { .Degraded }
+        .Shedding => if !open || reaches(s, c.leave_shedding) { .Shedding } else { .Degraded }
     }
 }

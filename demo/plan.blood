@@ -96,6 +96,18 @@ pub fn play(e: Entry, traffic: [Arrival], parts: [Part]) -> Vec<Slice> fails { p
     simulate(e.config(), traffic, parts, QUEUE, SLICE_NS)?
 }
 
+/// The seeds and loads that judge the change of modes. None had been run when they were chosen.
+pub const FRESH_SEED: u64 = 101
+pub const FRESH_LOADS: [u64; 4] = [450, 750, 1200, 2000]
+
+/// The entries that the change can affect, and Gradient without modes to compare a healthy service with.
+pub fn judged() -> Vec<Entry> {
+    [
+        FIXED, GRADIENT, Entry { method: .Aimd, ..FIXED }, Entry { limit: 100, ..FIXED },
+        Entry { modes: false, ..GRADIENT }, Entry { modes: false, ..FIXED },
+    ]
+}
+
 /// The same traffic for every entry and scenario.
 pub fn traffic_for(seed: u64, load: u64) -> Vec<Arrival> {
     let mixed = std.u64.wrapping_add(std.u64.wrapping_mul(seed, 1_000_003), load)

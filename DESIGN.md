@@ -113,11 +113,17 @@ for enough of that work to finish, as everyone does.
 
 The cost is that reserved slots sit idle when their priority has no traffic.
 
-In **Shedding**, floors are suspended. Critical is admitted up to `L`. Any other request is admitted as
-a probe if fewer than `probe_slots` non-critical requests are in flight (*provisional:* 2). Otherwise it
-is shed, `ModeShedding`. A drain test narrows what Critical can use, as it narrows the pool elsewhere.
+In **Shedding**, floors are suspended. Critical is admitted up to `L`. Any other request is admitted if fewer
+non-critical requests than the **room** are in flight. Otherwise it is shed, `ModeShedding`. The room starts
+at half the limit. After each window:
 
-Work that isn't critical and was already in flight counts as probes, so new probes wait until it is done.
+- If `SL` doesn't hold, the room halves, but never below `probe_slots` (*provisional:* 2).
+- Otherwise it grows by a twentieth of the limit, up to the limit. It doesn't grow during a drain test.
+
+However wide the room, Critical keeps its floor. A drain test narrows what Critical can use, as it
+narrows the pool elsewhere.
+
+Work that isn't critical and was already in flight takes up room, so new work waits until it is done.
 
 ## Windows
 
@@ -215,11 +221,17 @@ What is left:
 
 ## Modes
 
-Two signals are read when a window closes:
+Three signals are read when a window closes:
 
 - **O:** overloads as thousandths of the window's results.
 - **R:** recent latency as thousandths of the baseline. 1000 is normal. With no latency sample in the
   window, R is ignored.
+- **P,** the pressure: overloads and requests refused at the limit, as thousandths of the window's results
+  and those refusals.
+
+**R only counts under pressure.** Below, "O or R is at" a level means that O has reached the O level, or that
+R has reached the R level while P has reached the O level. High latency alone isn't an overload: if the
+answers still arrive and nobody is turned away, there is nothing to protect.
 
 Weak evidence is left out:
 
@@ -254,8 +266,8 @@ entered.
 | Degraded | `DL` and dwell | Normal |
 | Degraded | `DL`, no dwell yet | Degraded |
 | Degraded | neither `SE` nor `DL` | Degraded |
-| Shedding | `SL` and dwell | Degraded |
-| Shedding | `SL`, no dwell yet | Shedding |
+| Shedding | `SL`, dwell, and the room is back to the limit | Degraded |
+| Shedding | `SL`, but no dwell yet or less room | Shedding |
 | Shedding | not `SL` | Shedding |
 | Any | no window closes | unchanged |
 
@@ -274,30 +286,19 @@ It is guaranteed only if all of these hold, since the core has no clock or threa
 3. Permits come back. A caller must time out hung work and release it as `Overload`.
 4. Some results are `Success`. `Ignored` teaches nothing.
 
+The room grows whether or not it is used, so it can't hold Shedding open.
+
 ### What modes cost
 
-Shedding makes the backend look healthy, so if demand stays too high and the limit doesn't come down, the
-limiter swings between Shedding and Degraded, once a dwell. Measured with ten workers taking 10 ms, a Fixed
-limit of 200, equal traffic from all four priorities, and nothing reporting timeouts. After a healthy
-minute, demand is 1.5 times capacity for two minutes. This is the second one, over three seeds:
+Refusing work protects Critical and loses good answers that the backend could have given. How much of each is
+in [RESULTS.md](RESULTS.md). A good limit needs modes much less than a bad one.
 
-| | Throughput | Mean latency | Time in Shedding | Mode changes |
-|---|---|---|---|---|
-| Modes on | 59% | 15 to 16 ms | 95% | 46 in two minutes |
-| Modes off | 100% | 199 ms | none | 0 |
+**A limiter that starts during an overload** takes the queue for normal latency. Fixed at 200 in front of ten
+workers then never left Normal. Gradient's drain tests correct this. Fixed and AIMD have only the overload
+signal.
 
-So modes trade throughput for latency, and the lost 41% is work the backend could have done. A Fixed limit
-of 20 stays in Normal here, with full throughput and 19 ms. **A good limit beats modes.** They are for when
-the limit is wrong.
-
-- **AIMD** does the same as Fixed when nothing reports timeouts, because nothing else lowers its limit.
-- **Gradient** stays at full throughput, but in five minutes at 1.5 times capacity it moved between Normal
-  and Degraded 61 to 73 times, and spent over 90% of the time in Degraded. Its resting point has latency
-  near the thresholds. Low then has only its floor for most of an overload.
-- **A limiter that starts during an overload** takes the queue for normal latency. Fixed at 200 then never
-  left Normal. Gradient's drain tests correct this. Fixed and AIMD have only the overload signal.
-
-The thresholds haven't been tuned to improve any of this.
+In Phase 3, Shedding admitted only Critical and two probes, and latency counted by itself. The comparison
+below showed that this wasted capacity and shed a healthy service, so both were changed.
 
 ## What latency can't tell you
 
@@ -377,8 +378,25 @@ modes it wins at two loads, because Fixed 20 spends more time in Shedding. Losin
 win for Gradient that it predicted either. Whether Gradient recovers from a badly chosen start wasn't
 tested here, since it started at 20.
 
-Points 2 to 4 compare averages, and "wins" was only defined against Fixed 20 with modes. Nothing has been
-changed in response to these results.
+Points 2 to 4 compare averages, and "wins" was only defined against Fixed 20 with modes. These numbers are
+in the RESULTS.md of commit `021729e`. The current file has the current modes.
+
+### Judging the change of modes
+
+The table above is from the modes of Phase 3. They were then changed in two ways: latency only counts under
+pressure, and Shedding has room that shrinks and grows.
+
+The change was checked for mistakes on the seeds and loads above. That run already hinted that criteria 1
+and 3 below could fail. Neither the change nor the criteria were altered because of it. The verdict comes
+from `just judge`, on seeds 101 to 120 and at 450, 750, 1200 and 2000 requests/s, which hadn't been run when
+this was committed. It succeeds if:
+
+1. **A healthy service isn't shed.** Before the trouble at 750 requests/s, Gradient with modes has within 1
+   point of the good answers that it has without.
+2. **There are more good answers.** Fixed 20 and Gradient, both with modes, each win at least five of the
+   eight settings against their old selves, and lose at most one.
+3. **Critical isn't sold for it.** Over the whole run, good answers for Critical fall by at most 2 points in
+   every setting, for both.
 
 Not simulated: retries, callers that use Degraded to send cheaper requests, and several limiters in front of
 one backend.
@@ -489,10 +507,4 @@ Accepted as proposed at the end of Phase 0.
 
 ## Open questions
 
-1. **Swinging modes:** should Shedding let in more a little at a time, as DAGOR does, instead of all or
-   nothing? The comparison shows what all or nothing costs.
-2. **Degraded while healthy:** latency alone puts a healthy but busy service into Degraded (finding 5).
-   Should Degraded need overloads, or refusals at the limit, as well?
-
-Any change made because of the comparison has to be judged on seeds and loads that weren't used to find the
-problem, with both sets of results reported.
+None at the moment.
