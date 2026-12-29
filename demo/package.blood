@@ -1,7 +1,7 @@
 /// A simulated backend, and a comparison of the limiter's algorithms in front of it.
 Package {
     name: "demo"
-    version: "0.2.0"
+    version: "0.2.1"
     caps: [.Env, .Stdio]
     deps: [Dep { name: "pricolici", caps: [] }]
 }

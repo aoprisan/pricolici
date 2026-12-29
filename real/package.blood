@@ -1,7 +1,7 @@
 /// The simulator's experiment with real parts: an HTTP server, sockets, threads and clocks.
 Package {
     name: "real"
-    version: "0.2.0"
+    version: "0.2.1"
     entry: "real.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [

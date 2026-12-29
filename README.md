@@ -29,7 +29,7 @@ rest at once. When the backend is in trouble it changes form, and lets in the wo
 | Degraded | Low priority gets only its reserved slots |
 | Shedding | Critical work, and two probes that notice when the backend is healthy again |
 
-**Version 0.2.0 is early.** Blood is pre-alpha, and the API may change in any release. The evidence comes from
+**Version 0.2.1 is early.** Blood is pre-alpha, and the API may change in any release. The evidence comes from
 simulation and from a real HTTP server on one machine, not from production traffic.
 
 ## Install
@@ -47,7 +47,7 @@ Package {
     deps: [
         Dep {
             name: "pricolici", caps: [],
-            source: .Git { url: "https://github.com/aoprisan/pricolici", tag: "v0.2.0", path: "core" }
+            source: .Git { url: "https://github.com/aoprisan/pricolici", tag: "v0.2.1", path: "core" }
         }
     ]
 }
@@ -63,11 +63,11 @@ Package {
     deps: [
         Dep {
             name: "pricolici", caps: [],
-            source: .Git { url: "https://github.com/aoprisan/pricolici", tag: "v0.2.0", path: "core" }
+            source: .Git { url: "https://github.com/aoprisan/pricolici", tag: "v0.2.1", path: "core" }
         }
         Dep {
             name: "pricolici_tasks", caps: [.Clock],
-            source: .Git { url: "https://github.com/aoprisan/pricolici", tag: "v0.2.0", path: "tasks" }
+            source: .Git { url: "https://github.com/aoprisan/pricolici", tag: "v0.2.1", path: "tasks" }
         }
     ]
 }
@@ -83,15 +83,15 @@ Package {
     deps: [
         Dep {
             name: "pricolici", caps: [],
-            source: .Git { url: "https://github.com/aoprisan/pricolici", tag: "v0.2.0", path: "core" }
+            source: .Git { url: "https://github.com/aoprisan/pricolici", tag: "v0.2.1", path: "core" }
         }
         Dep {
             name: "pricolici_tasks", caps: [.Clock],
-            source: .Git { url: "https://github.com/aoprisan/pricolici", tag: "v0.2.0", path: "tasks" }
+            source: .Git { url: "https://github.com/aoprisan/pricolici", tag: "v0.2.1", path: "tasks" }
         }
         Dep {
             name: "pricolici_http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler],
-            source: .Git { url: "https://github.com/aoprisan/pricolici", tag: "v0.2.0", path: "http" }
+            source: .Git { url: "https://github.com/aoprisan/pricolici", tag: "v0.2.1", path: "http" }
         }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]

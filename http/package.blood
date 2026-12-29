@@ -1,7 +1,7 @@
 /// Limits an HTTP server's worker routes, and answers 503 with Retry-After to what it sheds.
 Package {
     name: "pricolici_http"
-    version: "0.2.0"
+    version: "0.2.1"
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
     deps: [
         Dep { name: "pricolici", caps: [] }

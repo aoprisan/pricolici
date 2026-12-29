@@ -3,9 +3,9 @@
 Before 1.0, any release may change the API or the limiter's decisions. Each one names the Blood version it
 needs.
 
-## Unreleased
+## 0.2.1
 
-For Blood 0.0.26. The API and the results are the same.
+For Blood 0.0.26, and only that. The API and the limiter's decisions are the same as in 0.2.0.
 
 ## 0.2.0
 
