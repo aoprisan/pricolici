@@ -252,3 +252,7 @@ just demo 7   # the demo, with seed 7
 just results  # rewrites RESULTS.md, over 20 seeds
 just --list   # the rest, such as the comparisons behind each decision
 ```
+
+## Licence
+
+Copyright 2026 The pricolici authors. [Apache-2.0](LICENSE).
