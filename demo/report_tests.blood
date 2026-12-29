@@ -88,7 +88,10 @@ test "splitting finds which change costs Critical" {
 
 test "every trial has seeds and loads of its own" {
     let loads: Vec<u64> = []
-    for list in [FRESH_LOADS, SPLIT_LOADS, HEALTHY_LOADS, PRESSURE_LOADS] {
+    for list in [
+        FRESH_LOADS, SPLIT_LOADS, HEALTHY_LOADS, PRESSURE_LOADS, RECOVERY_LOADS, AFTER_LOADS, ALARM_LOADS,
+        SHARED_LOADS,
+    ] {
         for x in list {
             assert !loads.contains(x)
             loads.push(x)
@@ -96,6 +99,7 @@ test "every trial has seeds and loads of its own" {
     }
     assert seed_for(450) == .Some(101) && seed_for(400) == .Some(201)
     assert seed_for(500) == .Some(301) && seed_for(1350) == .Some(401)
+    assert seed_for(620) == .Some(701) && seed_for(540) == .Some(701)
     assert seed_for(900) is .None
 }
 
@@ -177,4 +181,18 @@ test "the counts split a run by when its requests arrived" {
     assert number(word[4]) == .Some(traffic.len())
     assert number(word[8]) == .Some(early)
     assert number(word[10]) == .Some(after) && after > 0
+}
+
+test "scenarios have names, and those with shared cores can be judged like the others" {
+    for s in [Scenario.Slower, .Fewer, .SharedSlower, .SharedFewer] {
+        assert Scenario.parse(s.name()) == .Some(s)
+        let parts = s.parts()
+        assert parts.len() == 3 && parts[0].shared == s.name().starts_with("shared-")
+        // Trouble leaves the backend a third of what it could do, give or take.
+        let before = parts[0].workers * parts[1].mean_ns * 100 / (parts[1].workers * parts[0].mean_ns)
+        assert before >= 300 && before <= 334
+    }
+    assert Scenario.parse("shared") is .None
+    assert unshared("old shared-slower 360 0 1\nnew shared-fewer 360 0 1\n") ==
+        "old slower 360 0 1\nnew fewer 360 0 1\n"
 }

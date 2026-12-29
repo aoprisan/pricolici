@@ -67,16 +67,22 @@ test "the server answers from the database, and a wrong answer counts as none" {
 
 /// Lines for every run. `good` says how many of 100 requests are good.
 priv fn cpu_sample(good: (u64, u64, u64, u64) -> u64, late: u64) -> str {
+    sample_of(good, late, ["queries", "cores"], CPU_NAMES, CPU_SEED)
+}
+
+priv fn sample_of(
+    good: (u64, u64, u64, u64) -> u64, late: u64, settings: [str], names: [str], first: u64,
+) -> str {
     let out = ""
-    for setting in ["queries", "cores"] {
+    for setting in settings {
         for e in 0..6 {
-            for seed in CPU_SEED..CPU_SEED + RUNS {
-                let run = "$setting ${CPU_NAMES[e]} $seed"
+            for seed in first..first + RUNS {
+                let run = "$setting ${names[e]} $seed"
                 out.push("speed $run ${900 + e} 0 0 0 0\n")
                 for part in 0..3 {
                     for rank in 0..4 { out.push("real $run $part $rank 100 ${good(e, seed, part, rank)} 0\n") }
                 }
-                out.push("check $run ${if e == HIGH { 500 } else { late }} 0 1000 0 0\n")
+                out.push("check $run ${if names[e] == CPU_NAMES[HIGH] { 500 } else { late }} 0 1000 0 0\n")
             }
         }
     }
@@ -123,4 +129,31 @@ test "the report on the processor finds each claim that holds and each that does
     assert cpu_report("${good}real cores fixed-6-plain ${CPU_SEED} 0 0 100 50 0\n") is .None
     assert cpu_report(good.replace("speed cores fixed-6-plain ${CPU_SEED} 904 0 0 0 0\n", "")) is .None
     assert cpu_report(good.replace("real cores fixed-6-plain ${CPU_SEED} 0 0 100 50 0\n", "")) is .None
+}
+
+test "the report on false alarms finds each claim that holds and each that doesn't" {
+    let text = alarm_report(sample_of({ e, _, part, rank =>
+        if part == 0 { if e == 0 || e == 3 { 77 } else if e == 1 || e == 4 { 79 } else { 80 } }
+        else if part == 1 && rank == 0 && (e == 1 || e == 4) { 57 }
+        else { 60 }
+    }, 1, ["queries"], ALARM_NAMES, ALARM_SEED)) ?? ""
+    assert text.contains("The runs count.")
+    for name in ["Fixed 20", "Gradient"] {
+        assert text.contains("answers | $name | 2.0 points more, on 10 of 10 seeds | holds |")
+        assert text.contains("little | $name | 1.0 points fewer than without | holds |")
+        assert text.contains("trouble | $name | 3.0 points fewer | holds |")
+    }
+    let bad = sample_of({ e, seed, part, rank =>
+        if part == 0 && e == 0 { if seed < ALARM_SEED + 2 { 90 } else { 50 } }
+        else if part == 0 && (e == 1 || e == 4) { 78 }
+        else if part == 1 && rank == 0 && (e == 1 || e == 4) { 56 }
+        else { 80 }
+    }, 1, ["queries"], ALARM_NAMES, ALARM_SEED)
+    let text = alarm_report(bad) ?? ""
+    assert text.contains("answers | Fixed 20 | 20.0 points more, on 8 of 10 seeds | **doesn't hold** |")
+    assert text.contains("answers | Gradient | -2.0 points more, on 0 of 10 seeds | **doesn't hold** |")
+    assert text.contains("little | Gradient | 2.0 points fewer than without | **doesn't hold** |")
+    assert text.contains("trouble | Fixed 20 | 24.0 points fewer | **doesn't hold** |")
+    assert alarm_report("$bad$bad") is .None
+    assert alarm_report(bad.replace("queries", "cores")) is .None
 }

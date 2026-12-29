@@ -20,7 +20,7 @@ priv const AFTER_NS: u64 = 10_000 * MS
 
 /// One line for each entry, and for each of 20 seeds from `first`.
 pub fn counts(scenario: Scenario, load: u64, first: u64) -> str fails { pricolici.ConfigError } {
-    let name = if scenario == .Slower { "slower" } else { "fewer" }
+    let name = scenario.name()
     let out = ""
     for seed in first..first + SEEDS {
         let traffic = traffic_for(seed, load)

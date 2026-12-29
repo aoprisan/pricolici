@@ -248,7 +248,7 @@ Weak evidence is left out:
 |---|---|---|
 | `SE` | O or R is at or above its enter-Shedding threshold | O 300, R 4000, P 300 |
 | `SL` | O and R are both below their leave-Shedding thresholds | O 100, R 2500, P 100 |
-| `DE` | O or R is at or above its enter-Degraded threshold | O 50, R 2000, P 300 |
+| `DE` | O or R is at or above its enter-Degraded threshold | O 200, R 2000, P 300 |
 | `DL` | O and R are both below their leave-Degraded thresholds | O 10, R 1500, P 10 |
 
 `Limiter.new` requires each leave threshold to be below its enter threshold, `DE` below `SE` (P may be
@@ -559,8 +559,9 @@ What it doesn't do:
   gets 2.2 points less, though only as a tie over the seeds. At 1350 it gets up to 4.4 points more.
 - **AIMD and Fixed 100 had no criteria.** AIMD gains up to 2.4 points and Critical loses up to 1.0. Fixed 100
   loses up to 1.4 points at 1100 requests/s.
-- **A backend that is slow but refuses less than 30%** doesn't end Normal until 5% of its results are overloads.
-  A lower `enter_degraded.pressure` makes it act sooner, and costs a busy service more.
+- **A backend that is slow but refuses less than 30%** doesn't end Normal until 5% of its results are
+  overloads (since "False alarms", 20%). A lower `enter_degraded.pressure` makes it act sooner, and costs a
+  busy service more.
 
 Not simulated: retries, callers that use Degraded to send cheaper requests, and several limiters in front of
 one backend.
@@ -675,10 +676,7 @@ The limiter left Normal 28 times, 5 of them straight to Shedding, and spent 44% 
 happened all through the runs, so it isn't a cold start. Latency was high each time, in 24 of the 28 at
 least three times the baseline, and the mode then lasted 5 s or more.
 
-The likely reason, not yet tested, is that queries share the cores. With 20 on three cores, each takes about
-seven times as long as alone. In the sleeping backend a limit of 20 only doubles the latency. So here a burst
-that fills the limit for one window can look like trouble: latency is over twice the baseline, and requests are
-refused. The machine's slow spells add more such moments.
+"False alarms" below finds the cause, and changes the limiter.
 
 **Not among the claims,** and so weaker evidence:
 
@@ -691,6 +689,61 @@ refused. The machine's slow spells add more such moments.
 What this can't show: more than one server, a network with delays, work that waits as well as computes, or a
 machine with a steady speed. Ten seconds healthy is also short next to a stay of 5 s in a mode, though in
 the 40 s runs the limiter kept leaving Normal.
+
+### False alarms
+
+**The cause is timeouts, not slow answers.** The guess was that latency trips the limiter while it refuses
+requests. A log of every window says otherwise ([real/cpu-windows.txt](real/cpu-windows.txt), seeds 830 to
+833: limiter, trouble, seed, seconds, results, overloads, refused, R and the mode after it). All 11 times
+that a healthy service left Normal there, at least 5% of a window's results were overloads, and latency
+under pressure played no part. A window holds about 40 results, so two timeouts are enough.
+
+**Where the timeouts come from.** Mostly larger queries, two to eight times the average, in bursts of a few
+hundred ms. While 20 queries share three cores, each takes about seven times as long as alone, and an
+average one already takes 5 to 7 ms. The simulator now has such a backend: cores that share everything
+admitted. It shows the same fault at a steady speed, so it isn't the machine's doing. With 6 ms a query and
+400 requests/s, a healthy Fixed 20 gets 99.4% good answers without modes and 94.2% with them. With 3 ms a
+query there is no fault, even at 85% load: then a burst is over long before the deadline.
+
+**What tells it from trouble** is how many time out. This is Fixed 20 without modes, from the same log:
+
+| O at least | Healthy windows, of 971 | With one core left | With queries three times as long |
+|---|---|---|---|
+| 50 | 25 | 99% | 100% |
+| 100 | 9 | 98% | 98% |
+| 150 | 2 | 91% | 96% |
+| 200 | 0 | 83% | 91% |
+
+**The change:** `enter_degraded.overload` is now 200 (*provisional*), not 50. Real trouble still gets there
+within a window or two. In the simulator 50, 100, 150, 200 and 250 were compared on seeds that had been run
+before. 200 did about as well as 250 for a healthy service, and better than 150.
+
+What those runs showed to expect:
+
+- Gradient still pays about 5 points at 90% load on shared cores. So something else ends Normal there too.
+- Fixed at 100, far too high, loses up to 6 points of good answers at full load on shared cores, and 12
+  before the trouble at 1200 requests/s in front of a queue. The false alarms had protected it from itself.
+
+**How it is judged in the simulator.** `just alarms` compares the versions before and after on seeds 701 to
+720: the backend with a queue at 620, 780, 920 and 1150 requests/s, and the one with shared cores, which can
+do 500, at 360, 410, 460 and 540. The criteria are those of the earlier fixes, for each backend:
+
+1. Before the trouble, at 780 and 920, and at 360 and 410 on shared cores, Gradient with modes is at most 1
+   point below Gradient without.
+2. Fixed 20 and Gradient each lose good answers in at most one setting of eight, over the whole run.
+3. Critical's good answers fall by at most 2 points in any setting, for Fixed 20 and for Gradient.
+
+The first may well fail at 410, since at 400 the gap was 1.4 on the old seeds.
+
+**How it is judged on the real server.** `just real-alarms` runs both versions, on seeds 951 to 960, with
+queries that take three times as long as the trouble. The claims, for Fixed 20 and for Gradient:
+
+1. A healthy service gets more good answers: at least 2.0 points before the trouble, on at least 9 of 10 seeds.
+2. Modes cost a healthy service little: at most 1.0 points before the trouble.
+3. Critical stays protected: at most 3.0 points fewer good answers during the trouble.
+
+The runs count if at most 1 request in 1000 is late or unanswered. None of these seeds had been run when
+this was committed.
 
 ## A slow recovery
 

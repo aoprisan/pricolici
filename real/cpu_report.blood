@@ -30,30 +30,33 @@ priv struct Shelf {
 }
 
 /// `None` unless there is exactly one line for each run, part and priority, and a check for each run.
-priv fn read_cpu(text: str) -> Option<Shelf> {
+///
+/// There are `troubles` kinds of trouble, seeds from `first`, and limiters with six `names`, of which the one at
+/// `high` has a limit of 100.
+priv fn read_cpu(text: str, names: [str], first: u64, troubles: u64, high: u64) -> Option<Shelf> {
     let b = Shelf {
-        counts: Vec.filled(2 * 6 * RUNS * 3, Count {}), amiss: 0, asked: 0, amiss_high: 0, asked_high: 0,
+        counts: Vec.filled(troubles * 6 * RUNS * 3, Count {}), amiss: 0, asked: 0, amiss_high: 0, asked_high: 0,
         speeds: [],
     }
     let seen: Vec<bool> = Vec.filled(b.counts.len() * 4, false)
-    let checks: Vec<bool> = Vec.filled(2 * 6 * RUNS, false)
+    let checks: Vec<bool> = Vec.filled(troubles * 6 * RUNS, false)
     for line in text.lines() {
         let word: Vec<str> = []
         for w in line.split(" ") { word.push(w.clone()) }
         if word.len() != 9 { return .None }
         let trouble: u64 = if word[1] == "queries" { 0 } else if word[1] == "cores" { 1 } else { return .None }
         let entry: u64 = 6
-        for i in 0..6 { if word[2] == CPU_NAMES[i] { entry = i } }
+        for i in 0..6 { if word[2] == names[i] { entry = i } }
         let n: Vec<u64> = []
         for i in 3..9 { n.push(number(word[i]) ?? { return .None }) }
-        if entry == 6 || n[0] < CPU_SEED || n[0] >= CPU_SEED + RUNS { return .None }
-        let seed = n[0] - CPU_SEED
+        if trouble >= troubles || entry == 6 || n[0] < first || n[0] >= first + RUNS { return .None }
+        let seed = n[0] - first
         if word[0] == "speed" { b.speeds.push(n[1]); continue }
         if word[0] == "check" {
             let at = (trouble * 6 + entry) * RUNS + seed
             if checks[at] { return .None }
             checks[at] = true
-            if entry == HIGH { b.amiss_high += n[1] + n[2]; b.asked_high += n[3] }
+            if entry == high { b.amiss_high += n[1] + n[2]; b.asked_high += n[3] }
             else { b.amiss += n[1] + n[2]; b.asked += n[3] }
             continue
         }
@@ -100,19 +103,28 @@ priv fn better(x: Shelf, trouble: u64, a: u64, b: u64, part: u64, critical: bool
 
 priv fn trouble_name(t: u64) -> str { if t == 0 { "Queries" } else { "Cores" } }
 
-/// Reads the lines that `real drive` and `real speed` print for every run, and returns Markdown.
-pub fn cpu_report(text: str) -> Option<str> {
-    let b = read_cpu(text) ?? { return .None }
+priv fn validity(b: Shelf) -> str {
     let out = "Requests sent over 5 ms late or never answered: ${b.amiss} of ${b.asked}. "
     let enough = b.amiss * 1000 <= b.asked
     out.push(if enough { "The runs count.\n" } else { "**Too many: these runs don't count.**\n" })
-    out.push("With the limit of 100, which can use up every connection: ")
-    out.push("${b.amiss_high} of ${b.asked_high}.\n\n")
+    out
+}
+
+priv fn speeds(b: Shelf) -> str {
     let low = std.u64.MAX
     let high: u64 = 0
     for x in b.speeds { low = std.num.min(low, x); high = std.num.max(high, x) }
-    out.push("Just before each run, the machine could do $low to $high queries a second, ")
-    out.push("${demo.sum(b.speeds) / b.speeds.len()} on average.\n\n")
+    let mean = demo.sum(b.speeds) / b.speeds.len()
+    "Just before each run, the machine could do $low to $high queries a second, $mean on average.\n\n"
+}
+
+/// Reads the lines that `real drive` and `real speed` print for every run, and returns Markdown.
+pub fn cpu_report(text: str) -> Option<str> {
+    let b = read_cpu(text, CPU_NAMES, CPU_SEED, 2, HIGH) ?? { return .None }
+    let out = validity(b)
+    out.push("With the limit of 100, which can use up every connection: ")
+    out.push("${b.amiss_high} of ${b.asked_high}.\n\n")
+    out.push(speeds(b))
 
     out.push("## The four claims\n\n| Claim | Where | Measured | |\n|---|---|---|---|\n")
     for t in 0..2 {

@@ -118,7 +118,7 @@ variant dir name undo_latency undo_room:
     just demo-with "{{dir}}" {{name}}
 
 # Checks what `just split` compares, run by run. Undoing both changes must give the modes of Phase 3. Today's
-# core, with `enter_degraded.pressure` at 50 and `recovery_dwell_ns` at 5 s, must give "only latency", or "both" with `gradual_shedding` on too.
+# core, with `enter_degraded.overload` and `.pressure` at 50 and `recovery_dwell_ns` at 5 s, must give "only latency", or "both" with `gradual_shedding` on too.
 split-control:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -128,11 +128,12 @@ split-control:
     just variant "$work" neither yes yes
     just variant "$work" latency no yes
     just at "$work" both b20f3bb
-    grep -q 'latency: 2000, pressure: 300 },$' core/config.blood
+    grep -q 'overload: 200, latency: 2000, pressure: 300 },$' core/config.blood
     grep -qx '    pub recovery_dwell_ns: u64 = 2_000_000_000,' core/config.blood
     for v in off on; do
         mkdir "$work/src-$v" && cp -r core "$work/src-$v/"
-        sed -i 's/latency: 2000, pressure: 300 }/latency: 2000, pressure: 50 }/' "$work/src-$v/core/config.blood"
+        sed -i 's/overload: 200, latency: 2000, pressure: 300 }/overload: 50, latency: 2000, pressure: 50 }/' \
+            "$work/src-$v/core/config.blood"
         sed -i 's/recovery_dwell_ns: u64 = 2_000_000_000/recovery_dwell_ns: u64 = 5_000_000_000/' \
             "$work/src-$v/core/config.blood"
     done
@@ -209,6 +210,30 @@ recovery: (recovery-at "67cfe02" "550 820 980 1400" "recovery")
 # Judges a shorter wait in Degraded only after Shedding, which is the one in use, and rewrites RESULTS-after.md.
 after: (recovery-at "08646b8" "580 840 970 1450" "after")
 
+# Judges the fix for false alarms, on seeds of its own and both kinds of backend. Rewrites RESULTS-alarms.md.
+alarms:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    just at "$work" old 139a20e
+    just at "$work" new 4993c42
+    {
+        for v in old new; do for s in slower fewer; do for load in 620 780 920 1150; do
+            echo "$v $s $load"
+        done; done; done
+        for v in old new; do for s in shared-slower shared-fewer; do for load in 360 410 460 540; do
+            echo "$v $s $load"
+        done; done; done
+    } | xargs -P "$(nproc)" -L 1 bash -c '"$0/$1" raw "$2" "$3" | sed "s/^/$1 /" > "$0/$1-$2-$3"' "$work"
+    cat "$work"/{old,new}-{slower,fewer}-* | "$work/new" alarms > "$work/tables"
+    cat "$work"/{old,new}-shared-* | "$work/new" shared-alarms > "$work/tables-shared"
+    {
+        cat demo/alarms-head.md
+        printf '## Cores that share the work\n\n' && cat "$work/tables-shared"
+        printf '## Workers with a queue\n\n' && cat "$work/tables"
+    } > RESULTS-alarms.md
+
 [private]
 recovery-at new loads name:
     #!/usr/bin/env bash
@@ -281,6 +306,30 @@ real-cpu:
     "$work/real" cpu < "$work/all" > "$work/tables"
     cat real/cpu-head.md "$work/tables" > RESULTS-real-cpu.md
     cp "$work/all" real/cpu-runs.txt
+
+# Compares the limiter before and after the fix for false alarms, in front of the backend that needs the
+# processor. Rewrites RESULTS-real-alarms.md and real/alarm-runs.txt. Takes 35 minutes on 4 idle cores.
+real-alarms:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    just real-at "$work" old 139a20e
+    just real-at "$work" new 4993c42
+    "$work/new/real" fill "$work/new/shop.db"
+    cp "$work/new/shop.db" "$work/old/shop.db"
+    export part=10000 load=400
+    for seed in $(seq 951 960); do
+        for n in old-fixed-20-modes new-fixed-20-modes new-fixed-20-plain \
+            old-gradient-20-modes new-gradient-20-modes new-gradient-20-plain; do echo "$n"; done \
+            | shuf | while read -r n; do
+                real/cpu-one.sh "$work/${n%%-*}" "${n#*-}" queries "$seed" < /dev/null
+            done
+    done
+    for v in old new; do cat "$work/$v"/counts-* | sed -E "s/ (fixed|gradient)-/ $v-\1-/"; done > "$work/all"
+    "$work/new/real" alarms < "$work/all" > "$work/tables"
+    cat real/alarm-head.md "$work/tables" > RESULTS-real-alarms.md
+    cp "$work/all" real/alarm-runs.txt
 
 [private]
 real-recovery-at new first name:

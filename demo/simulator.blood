@@ -2,6 +2,8 @@
 ///
 /// A caller gives up when its deadline passes, reports `Overload` and returns its permit. The backend
 /// doesn't notice, and still does the work. When its queue is full it rejects at once.
+///
+/// Workers either do one thing at a time and leave the rest in the queue, or are cores that share all the work.
 namespace demo
 
 pub const MS: u64 = 1_000_000
@@ -11,7 +13,14 @@ pub const DEADLINE_NS: u64 = 100 * MS
 
 /// The backend during one part of a run.
 @derive(Copy)
-pub struct Part { pub length_ns: u64, pub workers: u64, pub mean_ns: u64 }
+pub struct Part {
+    pub length_ns: u64,
+    pub workers: u64,
+    pub mean_ns: u64,
+    /// Whether the workers are cores that share everything admitted, as threads do. Then nothing waits, and more
+    /// work than cores slows all of it down.
+    pub shared: bool = false,
+}
 
 /// What happened to the requests that arrived during one slice of a run.
 pub struct Slice {
@@ -72,7 +81,7 @@ pub fn Slice.p99(s: Slice) -> u64 {
     0
 }
 
-/// Work on a worker.
+/// Work on a worker. It ends when the backend's own clock reaches `end_ns`.
 @derive(Copy)
 priv struct Job { end_ns: u64, id: u64 }
 
@@ -81,17 +90,26 @@ priv struct Backend {
     part: u64,
     /// When the current part ends.
     turn_ns: u64,
+    /// Time as the running work sees it. It runs slower than real time while cores share more work than there are
+    /// of them.
+    clock_ns: u64,
     running: Vec<Job>,
     waiting: std.VecDeque<u64>,
 }
 
-/// Gives waiting work to free workers. Work takes as long as the backend's speed when it starts.
-priv fn start_waiting(mut b: Backend, now_ns: u64, traffic: [Arrival]) {
+/// The real time in which the backend's clock moves by [[Part.workers]] nanoseconds.
+priv fn pace(b: Backend) -> u64 {
     let part = b.parts[b.part]
-    while b.running.len() < part.workers {
+    if part.shared { std.num.max(part.workers, b.running.len()) } else { part.workers }
+}
+
+/// Gives waiting work to free workers, or to all that share. It takes as long as the speed when it starts.
+priv fn start_waiting(mut b: Backend, traffic: [Arrival]) {
+    let part = b.parts[b.part]
+    while part.shared || b.running.len() < part.workers {
         let id = b.waiting.pop_front() ?? { return }
         let service_ns = std.num.max(part.mean_ns * traffic[id].work / ONE, 1)
-        b.running.push(Job { end_ns: now_ns + service_ns, id })
+        b.running.push(Job { end_ns: b.clock_ns + service_ns, id })
     }
 }
 
@@ -126,34 +144,45 @@ pub fn simulate(
     let slices: Vec<Slice> = []
     for _ in 0..(length_ns + slice_ns - 1) / slice_ns { slices.push(Slice.new()) }
     let b = Backend {
-        parts: parts.to_vec(), part: 0, turn_ns: parts[0].length_ns, running: [], waiting: std.VecDeque.new(),
+        parts: parts.to_vec(), part: 0, turn_ns: parts[0].length_ns, clock_ns: 0, running: [],
+        waiting: std.VecDeque.new(),
     }
     let l = pricolici.Limiter.new(config)?
     let permits = Vec.new_linear<pricolici.Permit>()
     // In order of arrival, so the first is the next to give up.
     let ids: Vec<u64> = []
     let next: u64 = 0
+    let last_ns: u64 = 0
     loop {
         let first: u64 = 0
         for i in 0..b.running.len() { if b.running[i].end_ns < b.running[first].end_ns { first = i } }
-        let end_ns = if b.running.len() > 0 { b.running[first].end_ns } else { NEVER }
+        let workers = b.parts[b.part].workers
+        let end_ns = if b.running.len() > 0 {
+            // Rounded up, so that the backend's clock gets there.
+            let left_ns = std.u64.saturating_sub(b.running[first].end_ns, b.clock_ns)
+            last_ns + (left_ns * pace(b) + workers - 1) / workers
+        } else {
+            NEVER
+        }
         let quit_ns = if ids.len() > 0 { traffic[ids[0]].at_ns + DEADLINE_NS } else { NEVER }
         let arrive_ns = if next < traffic.len() { traffic[next].at_ns } else { NEVER }
         let now_ns = std.num.min(std.num.min(end_ns, quit_ns), std.num.min(arrive_ns, b.turn_ns))
         if arrive_ns == NEVER && ids.len() == 0 && b.running.len() == 0 { break }
+        b.clock_ns += (now_ns - last_ns) * workers / pace(b)
+        last_ns = now_ns
 
         if now_ns == b.turn_ns {
             if b.part + 1 < b.parts.len() {
                 b.part += 1
                 b.turn_ns += b.parts[b.part].length_ns
-                start_waiting(mut b, now_ns, traffic)
+                start_waiting(mut b, traffic)
             } else {
                 b.turn_ns = NEVER
             }
         } else if now_ns == end_ns {
             let id = b.running[first].id
             if (try b.running.swap_remove(first)) is .Err(_) { break }
-            start_waiting(mut b, now_ns, traffic)
+            start_waiting(mut b, traffic)
             // If its caller gave up, nobody is waiting for this.
             let place = ids.len()
             for i in 0..ids.len() { if ids[i] == id { place = i } }
@@ -185,7 +214,7 @@ pub fn simulate(
                         permits.push_linear(move permit)
                         ids.push(next)
                         b.waiting.push_back(next)
-                        start_waiting(mut b, now_ns, traffic)
+                        start_waiting(mut b, traffic)
                     }
                 }
                 .Shed(_) => slices[at].shed[rank] += 1

@@ -5,6 +5,10 @@ namespace demo
 /// The healthy backend can do 1000 requests a second.
 priv const WORKERS: u64 = 10
 priv const SERVICE_NS: u64 = 10 * MS
+/// The backend that shares its cores is like the real one in DESIGN.md: three cores and queries of about 6 ms, so
+/// 500 requests a second.
+priv const CORES: u64 = 3
+priv const CORE_NS: u64 = 6 * MS
 pub const QUEUE: u64 = 200
 
 /// Each run has three parts of this length: healthy, in trouble, and healthy again.
@@ -21,20 +25,49 @@ pub enum Scenario {
     Slower,
     /// Seven of ten workers disappear.
     Fewer,
+    /// Three cores share all the work, which then takes three times as much of them.
+    SharedSlower,
+    /// Two of those three cores disappear.
+    SharedFewer,
 }
 
 pub fn Scenario.title(s: Scenario) -> str {
     match s {
         .Slower => "Service time triples"
         .Fewer => "Workers drop from 10 to 3"
+        .SharedSlower => "Work on shared cores triples"
+        .SharedFewer => "Shared cores drop from 3 to 1"
+    }
+}
+
+pub fn Scenario.parse(s: str) -> Option<Scenario> {
+    if s == "slower" { .Some(.Slower) }
+    else if s == "fewer" { .Some(.Fewer) }
+    else if s == "shared-slower" { .Some(.SharedSlower) }
+    else if s == "shared-fewer" { .Some(.SharedFewer) }
+    else { .None }
+}
+
+/// The name that [[Scenario.parse]] knows.
+pub fn Scenario.name(s: Scenario) -> str {
+    match s {
+        .Slower => "slower"
+        .Fewer => "fewer"
+        .SharedSlower => "shared-slower"
+        .SharedFewer => "shared-fewer"
     }
 }
 
 pub fn Scenario.parts(s: Scenario) -> Vec<Part> {
-    let healthy = Part { length_ns: PART_NS, workers: WORKERS, mean_ns: SERVICE_NS }
+    let healthy = match s {
+        .Slower | .Fewer => Part { length_ns: PART_NS, workers: WORKERS, mean_ns: SERVICE_NS }
+        .SharedSlower | .SharedFewer =>
+            Part { length_ns: PART_NS, workers: CORES, mean_ns: CORE_NS, shared: true }
+    }
     let trouble = match s {
-        .Slower => Part { mean_ns: 3 * SERVICE_NS, ..healthy }
+        .Slower | .SharedSlower => Part { mean_ns: 3 * healthy.mean_ns, ..healthy }
         .Fewer => Part { workers: 3, ..healthy }
+        .SharedFewer => Part { workers: 1, ..healthy }
     }
     [healthy, trouble, healthy]
 }
@@ -120,6 +153,12 @@ pub const RECOVERY_LOADS: [u64; 4] = [550, 820, 980, 1400]
 pub const AFTER_SEED: u64 = 601
 pub const AFTER_LOADS: [u64; 4] = [580, 840, 970, 1450]
 
+/// The seeds and loads that judge the fix for false alarms, for the backend with a queue and for the one that
+/// shares its cores. None had been run when they were chosen.
+pub const ALARM_SEED: u64 = 701
+pub const ALARM_LOADS: [u64; 4] = [620, 780, 920, 1150]
+pub const SHARED_LOADS: [u64; 4] = [360, 410, 460, 540]
+
 /// The first of the 20 seeds that go with a load, if it is one that `demo raw` knows.
 pub fn seed_for(load: u64) -> Option<u64> {
     for x in FRESH_LOADS { if x == load { return .Some(FRESH_SEED) } }
@@ -128,6 +167,8 @@ pub fn seed_for(load: u64) -> Option<u64> {
     for x in PRESSURE_LOADS { if x == load { return .Some(PRESSURE_SEED) } }
     for x in RECOVERY_LOADS { if x == load { return .Some(RECOVERY_SEED) } }
     for x in AFTER_LOADS { if x == load { return .Some(AFTER_SEED) } }
+    for x in ALARM_LOADS { if x == load { return .Some(ALARM_SEED) } }
+    for x in SHARED_LOADS { if x == load { return .Some(ALARM_SEED) } }
     .None
 }
 
