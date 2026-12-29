@@ -1,0 +1,19 @@
+namespace pricolici
+
+test "ranks run from critical to low" {
+    assert Priority.rank(.Critical) == 0
+    assert Priority.rank(.High) == 1
+    assert Priority.rank(.Normal) == 2
+    assert Priority.rank(.Low) == 3
+}
+
+test "from_rank accepts exactly the four ranks" {
+    verify.property(seed: 1, trials: 200) { mut t =>
+        // Mix ranks near the edge with arbitrary u64 values.
+        let rank = if t.bool() { t.uint_span(0, 7) } else { t.draw<u64>() }
+        match Priority.from_rank(rank) {
+            .Some(p) => rank < PRIORITY_COUNT && p.rank() == rank
+            .None => rank >= PRIORITY_COUNT
+        }
+    }
+}

@@ -1,0 +1,166 @@
+namespace pricolici_tasks
+
+@derive(Copy, Eq, Show)
+priv struct Boom { n: u64 }
+
+priv const SECOND: u64 = 1_000_000_000
+
+priv fn config(limit: u64) -> pricolici.Config {
+    pricolici.Config { id: 1, algorithm: .Fixed, initial_limit: limit, min_limit: 4, max_limit: 1000 }
+}
+
+priv fn out(g: Gate) -> u64 { g.snapshot().in_flight }
+
+priv fn by_result<T, E>(r: Result<T, E>) -> pricolici.Outcome { if r.is_ok() { .Success } else { .Overload } }
+
+/// Fails with the number of permits out, or returns 7.
+priv fn answer(g: Gate, works: bool) -> u64 fails { Boom } {
+    if !works { fail Boom { n: out(g) } }
+    7
+}
+
+priv fn nap(g: Gate, s: u64) needs { std.sys.Clock, std.tasks.Tasks } fails { std.tasks.Cancelled } {
+    let d = std.time.seconds(s.to_i64())
+    let result = Gate.run(g, .Normal, { r => by_result(r) }) { try std.tasks.sleep(d) }
+    match move result {
+        .Ok(slept) => (move slept)?
+        .Err(_) => {}
+    }
+}
+
+test "a value and a failure both give the permit back" {
+    provide { std.sys.Clock.Test } {
+        let g = Gate.new(config(8))?
+        let good = Gate.run(g, .High, { r => by_result(r) }) { try answer(g, true) }
+        assert good == .Ok(.Ok(7))
+        assert out(g) == 0
+        let bad = Gate.run(g, .High, { r => by_result(r) }) { try answer(g, false) }
+        assert bad == .Ok(.Err(Boom { n: 1 }))
+        assert out(g) == 0
+        assert Gate.close(move g) == .Some(0)
+    }
+}
+
+test "without a permit the work doesn't run" {
+    provide { std.sys.Clock.Test } {
+        let g = Gate.new(config(4))?
+        // Every other slot is reserved for another priority.
+        let held = Gate.acquire(g, .High)
+        let ran = false
+        let answer = Gate.run(g, .High, { _ => .Success }) { ran = true }
+        assert answer == .Err(.ShareExhausted)
+        assert !ran
+        match move held {
+            .Granted(permit) => {
+                match move Gate.release(g, move permit, .Success) {
+                    .Done => {}
+                    .Foreign(stray) => pricolici.Permit.abandon(move stray)
+                }
+            }
+            .Shed(_) => { assert false }
+        }
+        assert Gate.close(move g) == .Some(0)
+    }
+}
+
+test "a timeout gives the permit back" {
+    provide { std.tasks.Tasks.Deterministic, std.tasks.SimClock } {
+        let g = Gate.new(config(8))?
+        let late = try {
+            with_timeout(std.time.seconds(1)) { nap(g, 60)? }
+            false
+        } catch {
+            std.tasks.Timeout { .. } => true
+            std.tasks.Cancelled { .. } => false
+        }
+        assert late
+        assert out(g) == 0
+        assert Gate.close(move g) == .Some(0)
+    }
+}
+
+test "a cancelled task gives the permit back" {
+    provide { std.tasks.Tasks.Deterministic, std.tasks.SimClock } {
+        let g = Gate.new(config(8))?
+        scope {
+            let task = fork { nap(g, 60)? }
+            let _ = try std.tasks.sleep(std.time.seconds(1))
+            assert out(g) == 1
+            std.tasks.Task.cancel(move task)
+        }
+        assert out(g) == 0
+        assert Gate.close(move g) == .Some(0)
+    }
+}
+
+test "a sibling's failure cancels the work and gives the permit back" {
+    provide { std.tasks.Tasks.Deterministic, std.tasks.SimClock } {
+        let g = Gate.new(config(8))?
+        let failed = try {
+            all { nap(g, 60)?, { std.tasks.sleep(std.time.seconds(1))?; fail Boom { n: 1 } } }
+            false
+        } catch {
+            Boom { .. } => true
+            std.tasks.Cancelled { .. } => false
+        }
+        assert failed
+        assert out(g) == 0
+        assert Gate.close(move g) == .Some(0)
+    }
+}
+
+test "latency is the time the work took" {
+    provide { std.tasks.Tasks.Deterministic, std.tasks.SimClock } {
+        let g = Gate.new(config(8))?
+        for _ in 0..20 { let _ = try nap(g, 2) }
+        assert g.snapshot().recent_ns == .Some(2 * SECOND)
+        assert Gate.close(move g) == .Some(0)
+    }
+}
+
+test "only the last handle ends the limiter" {
+    provide { std.sys.Clock.Test } {
+        let g = Gate.new(config(8))?
+        let other = g.share()
+        let held = Gate.acquire(g, .Critical)
+        assert out(other) == 1
+        assert Gate.close(move g) is .None
+        assert Gate.close(move other) == .Some(1)
+        match move held {
+            .Granted(permit) => pricolici.Permit.abandon(move permit)
+            .Shed(_) => { assert false }
+        }
+    }
+}
+
+test "threads never exceed the limit, and lose no permit" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live } {
+        let g = Gate.new(config(4))?
+        // At a limit of 4, each priority has one slot of its own and there is no pool.
+        let inside = [std.sync.Atomic.new<u64>(0), std.sync.Atomic.new<u64>(0),
+            std.sync.Atomic.new<u64>(0), std.sync.Atomic.new<u64>(0)]
+        let over = std.sync.Atomic.new(false)
+        let ran = std.sync.Atomic.new<u64>(0)
+        let shed = std.sync.Atomic.new<u64>(0)
+        std.tasks.par_for([0u64, 1, 2, 3, 4, 5, 6, 7]) { task =>
+            for i in 0..5000 {
+                let rank = (task + i) % 4
+                let p = pricolici.Priority.from_rank(rank) ?? .Low
+                let result = Gate.run(g, p, { ok => if ok { .Success } else { .Overload } }) {
+                    // A slot is given back only after the work has left, so nobody else can be here.
+                    if inside[rank].fetch_add(1, .SeqCst) > 0 { over.store(true, .SeqCst) }
+                    // Stay a while, so that others try to get in.
+                    for _ in 0..50 { let _ = inside[rank].load(.SeqCst) }
+                    let _ = inside[rank].fetch_sub(1, .SeqCst)
+                    i % 5 != 0
+                }
+                let _ = if result.is_ok() { ran.fetch_add(1, .SeqCst) } else { shed.fetch_add(1, .SeqCst) }
+            }
+        }
+        assert !over.load(.SeqCst)
+        assert ran.load(.SeqCst) > 0 && shed.load(.SeqCst) > 0
+        assert ran.load(.SeqCst) + shed.load(.SeqCst) == 40_000
+        assert out(g) == 0
+        assert Gate.close(move g) == .Some(0)
+    }
+}

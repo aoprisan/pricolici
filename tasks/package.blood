@@ -1,0 +1,8 @@
+/// One limiter for many concurrent tasks.
+Package {
+    name: "pricolici_tasks"
+    version: "0.1.0"
+    caps: [.Clock]
+    test_caps: [.Scheduler]
+    deps: [Dep { name: "pricolici", caps: [] }]
+}

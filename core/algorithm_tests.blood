@@ -1,0 +1,309 @@
+/// How the limit moves. Every burst below is one window.
+namespace pricolici
+
+priv const MS: u64 = 1_000_000
+
+/// Windows that close as soon as a nanosecond passes after a result, and no modes.
+priv fn quick(algorithm: Algorithm, limit: u64) -> Config {
+    Config {
+        id: 1, algorithm, initial_limit: limit, min_limit: 4, max_limit: 1000,
+        window: WindowConfig { window_ns: 1, window_max_ns: 1, min_samples: 1 }, modes: .None,
+    }
+}
+
+/// Asks `asks` times at `now_ns`, over all priorities. Whatever is granted ends `latency_ns` later, all
+/// with one outcome. Then closes the window, and returns the time.
+priv fn burst(mut l: Limiter, now_ns: u64, asks: u64, latency_ns: u64, outcome: Outcome) -> u64 {
+    let held = take(mut l, now_ns, asks)
+    let end_ns = now_ns + latency_ns
+    finish(mut l, move held, end_ns, outcome)
+    tick(mut l, end_ns + 1)
+    end_ns + 1
+}
+
+priv fn take(mut l: Limiter, now_ns: u64, asks: u64) -> Vec<Permit> {
+    let held = Vec.new_linear<Permit>()
+    for i in 0..asks {
+        match move l.acquire(now_ns, Priority.from_rank(i % PRIORITY_COUNT) ?? .Low) {
+            .Granted(permit) => held.push_linear(move permit)
+            .Shed(_) => {}
+        }
+    }
+    held
+}
+
+priv fn finish(mut l: Limiter, move held: Vec<Permit>, now_ns: u64, outcome: Outcome) {
+    Vec.drain_with(move held) { move permit =>
+        match move l.release(move permit, now_ns, outcome) {
+            .Done => {}
+            .Foreign(p) => Permit.abandon(move p)
+        }
+    }
+}
+
+priv fn limit_of(l: Limiter) -> u64 { l.snapshot().limit }
+
+test "AIMD adds one a window while busy, and stays put while idle" {
+    let l = Limiter.new(quick(.Aimd(AimdConfig {}), 20))?
+    let now = burst(mut l, 0, 20, MS, .Success)
+    assert limit_of(l) == 21
+    // 11 of 21 is half, rounded up. 10 isn't.
+    now = burst(mut l, now, 11, MS, .Success)
+    assert limit_of(l) == 22
+    for _ in 0..50 { now = burst(mut l, now, 10, MS, .Success) }
+    assert limit_of(l) == 22
+    close_early(move l)
+}
+
+test "a shed makes a window busy, so one priority alone can still raise the limit" {
+    let shares = Shares { critical: 250, high: 250, normal: 250, low: 250 }
+    let l = Limiter.new(Config { shares, ..quick(.Aimd(AimdConfig {}), 40) })?
+    let held = Vec.new_linear<Permit>()
+    assert fill(mut l, mut held, .Low) == .ShareExhausted
+    assert held.len() == 10
+    finish(mut l, move held, MS, .Success)
+    tick(mut l, MS + 1)
+    assert limit_of(l) == 41
+    close_early(move l)
+}
+
+test "AIMD cuts by a tenth on overload, once for work already in flight" {
+    let l = Limiter.new(quick(.Aimd(AimdConfig {}), 100))?
+    // Three windows of overloads, all from work that started before the first cut.
+    let first = take(mut l, 0, 30)
+    let second = take(mut l, 0, 30)
+    let third = take(mut l, 0, 30)
+    finish(mut l, move first, 10, .Overload)
+    tick(mut l, 20)
+    assert limit_of(l) == 90
+    finish(mut l, move second, 30, .Overload)
+    tick(mut l, 40)
+    finish(mut l, move third, 50, .Overload)
+    tick(mut l, 60)
+    let after = limit_of(l)
+    assert after >= 90 && after <= 92
+    // Work that started since then does count.
+    let _ = burst(mut l, 100, 90, 10, .Overload)
+    assert limit_of(l) < 84
+    close_early(move l)
+}
+
+test "in-flight may exceed the limit after a cut, and then nothing is granted" {
+    let l = Limiter.new(quick(.Aimd(AimdConfig { overload: OverloadConfig { keep: 500 } }), 40))?
+    let staying = take(mut l, 0, 39)
+    let ending = take(mut l, 0, 1)
+    finish(mut l, move ending, 10, .Overload)
+    tick(mut l, 20)
+    let s = l.snapshot()
+    assert s.limit == 20
+    assert s.in_flight == 39
+    let none = take(mut l, 21, 40)
+    assert none.len() == 0
+    finish(mut l, move none, 22, .Ignored)
+    assert l.snapshot().sheds_of(.LimitReached, .Critical) == 10
+    finish(mut l, move staying, 23, .Ignored)
+    let again = take(mut l, 24, 40)
+    assert again.len() == 20
+    finish(mut l, move again, 25, .Ignored)
+    close_early(move l)
+}
+
+test "a few overloads below the threshold don't cut" {
+    let l = Limiter.new(quick(.Aimd(AimdConfig {}), 400))?
+    let bad = take(mut l, 0, 3)
+    let good = take(mut l, 0, 397)
+    finish(mut l, move bad, 10, .Overload)
+    finish(mut l, move good, 10, .Success)
+    tick(mut l, 20)
+    // 3 in 400 is under 1%.
+    assert limit_of(l) == 401
+    close_early(move l)
+}
+
+test "the limit stops at its configured ends" {
+    let config = Config { min_limit: 10, max_limit: 22, ..quick(.Aimd(AimdConfig {}), 20) }
+    let l = Limiter.new(config)?
+    let now: u64 = 0
+    for _ in 0..10 { now = burst(mut l, now, 22, MS, .Success) }
+    assert limit_of(l) == 22
+    for _ in 0..30 { now = burst(mut l, now, 22, MS, .Overload) }
+    assert limit_of(l) == 10
+    close_early(move l)
+}
+
+test "ignored results and sheds teach nothing" {
+    for algorithm in [Algorithm.Aimd(AimdConfig {}), Algorithm.Gradient(GradientConfig {})] {
+        let l = Limiter.new(quick(algorithm, 20))?
+        let now: u64 = 0
+        for _ in 0..20 { now = burst(mut l, now, 60, MS, .Ignored) }
+        let s = l.snapshot()
+        assert s.limit == 20
+        assert s.sheds_of(.LimitReached, .Low) > 0
+        assert s.recent_ns is .None
+        assert s.baseline_ns is .None
+        close_early(move l)
+    }
+}
+
+test "a window closes with enough results, or after long enough with any" {
+    let c = WindowConfig { window_ns: 100, window_max_ns: 1000, min_samples: 3 }
+    assert !is_due(Window { results: 3, elapsed_ns: 99 }, c)
+    assert is_due(Window { results: 3, elapsed_ns: 100 }, c)
+    assert !is_due(Window { results: 2, elapsed_ns: 999 }, c)
+    assert is_due(Window { results: 1, elapsed_ns: 1000 }, c)
+    assert !is_due(Window { results: 0, elapsed_ns: 1000 }, c)
+}
+
+test "full counters stay full" {
+    let full = std.u64.MAX
+    let w = Window {
+        results: full, overloads: full, fresh_overloads: full, samples: full, latency_sum_ns: full - 1,
+    }
+    add_success(mut w, .Some(10))
+    add_overload(mut w, true)
+    assert w.latency_sum_ns == full
+    assert w.results == full && w.samples == full
+    assert w.overloads == full && w.fresh_overloads == full
+}
+
+test "a zero latency counts as a result but not as a sample" {
+    let l = Limiter.new(quick(.Aimd(AimdConfig {}), 20))?
+    let _ = burst(mut l, 5, 20, 0, .Success)
+    assert limit_of(l) == 21
+    assert l.snapshot().recent_ns is .None
+    close_early(move l)
+}
+
+test "gradient grows while latency holds, and halves its estimate at most when it jumps" {
+    let l = Limiter.new(quick(.Gradient(GradientConfig {}), 100))?
+    let now = burst(mut l, 0, 100, 10 * MS, .Success)
+    // A fifth of the way to 104.
+    assert limit_of(l) == 100
+    for _ in 0..10 { now = burst(mut l, now, 200, 10 * MS, .Success) }
+    assert limit_of(l) == 108
+    let before = l.limit
+    now = burst(mut l, now, 200, 1000 * MS, .Success)
+    // A fifth of the way to half, plus the headroom.
+    assert l.limit == (before * 800 + (before / 2 + 4 * LIMIT_UNIT) * 200) / 1000
+    close_early(move l)
+}
+
+test "gradient holds still while idle, whatever latency does" {
+    let l = Limiter.new(quick(.Gradient(GradientConfig {}), 100))?
+    let now: u64 = 0
+    for i in 0..40 { now = burst(mut l, now, 20, (1 + i % 7) * 10 * MS, .Success) }
+    assert limit_of(l) == 100
+    close_early(move l)
+}
+
+test "gradient cuts on overload even with no latency to go on" {
+    let l = Limiter.new(quick(.Gradient(GradientConfig {}), 100))?
+    let _ = burst(mut l, 0, 100, 10 * MS, .Overload)
+    assert limit_of(l) == 90
+    close_early(move l)
+}
+
+/// Feeds windows of one latency until `done`, and returns how many it took, up to 5000.
+priv fn windows_until(mut l: Latency, latency_ns: u64, done: Latency -> bool) -> u64 {
+    let n: u64 = 0
+    while n < 5000 && !done(l) {
+        let _ = learn(mut l, Window { samples: 1, latency_sum_ns: latency_ns }, 600, true)
+        n += 1
+    }
+    n
+}
+
+test "the baseline recovers after a permanent step up and down" {
+    let l = Latency {}
+    let _ = windows_until(mut l, 10 * MS) { x => x.windows == 600 }
+    assert baseline_ns(l) == .Some(10 * MS)
+
+    // Up threefold. Latency is tolerated again once the baseline reaches two thirds of it.
+    let tolerated = windows_until(mut l, 30 * MS) { x => (baseline_ns(x) ?? 0) >= 20 * MS }
+    assert tolerated == 208
+    let settled = windows_until(mut l, 30 * MS) { x => (baseline_ns(x) ?? 0) >= 29 * MS }
+    assert settled < 800
+
+    // Down again. The first half goes quickly.
+    let halved = windows_until(mut l, 10 * MS) { x => (baseline_ns(x) ?? 0) <= 20 * MS }
+    assert halved < 10
+    let back = windows_until(mut l, 10 * MS) { x => (baseline_ns(x) ?? 0) <= 11 * MS }
+    assert back < 800
+}
+
+test "the baseline follows latencies of a few nanoseconds" {
+    let l = Latency {}
+    let _ = windows_until(mut l, 100) { x => x.windows == 600 }
+    let _ = windows_until(mut l, 160) { _ => false }
+    let settled = baseline_ns(l) ?? 0
+    assert settled >= 154 && settled <= 160
+}
+
+test "rounding can't stop the baseline short, however slow the average" {
+    let l = Latency { baseline: 1000 * BASELINE_UNIT, windows: 1_000_000 }
+    let _ = learn(mut l, Window { samples: 1, latency_sum_ns: 2000 }, 1_000_000, true)
+    assert l.baseline == 1000 * BASELINE_UNIT + 1
+    let _ = learn(mut l, Window { samples: 1, latency_sum_ns: 900 }, 1_000_000, true)
+    assert l.baseline == 1000 * BASELINE_UNIT
+}
+
+test "gradient's limit comes back after a permanent step in latency" {
+    let l = Limiter.new(quick(.Gradient(GradientConfig {}), 100))?
+    let now: u64 = 0
+    for _ in 0..600 { now = burst(mut l, now, 1200, 10 * MS, .Success) }
+    let healthy = limit_of(l)
+    for _ in 0..100 { now = burst(mut l, now, 1200, 30 * MS, .Success) }
+    assert limit_of(l) < healthy / 4
+    for _ in 0..2000 { now = burst(mut l, now, 1200, 30 * MS, .Success) }
+    assert limit_of(l) >= healthy
+    close_early(move l)
+}
+
+test "a clock that stops, slips, resets or leaps doesn't freeze learning" {
+    let c = Clock { last_ns: .None }
+    assert advance(mut c, 1000, 50) == 0
+    assert advance(mut c, 1000, 50) == 0
+    assert advance(mut c, 1010, 50) == 10
+    // Out of order: no time passes, and the later time stands.
+    assert advance(mut c, 970, 50) == 0
+    assert advance(mut c, 1015, 50) == 5
+    // A reset starts again from the new time.
+    assert advance(mut c, 5, 50) == 0
+    assert advance(mut c, 9, 50) == 4
+
+    // One bogus leap to the end of time, and then the real clock again.
+    let l = Limiter.new(quick(.Aimd(AimdConfig {}), 20))?
+    tick(mut l, std.u64.MAX)
+    let now: u64 = 0
+    for _ in 0..5 { now = burst(mut l, now, 40, MS, .Success) }
+    assert limit_of(l) == 25
+    close_early(move l)
+}
+
+/// Runs Gradient for 2000 windows against ten workers that take 10 ms each, with demand always above
+/// the limit. Callers give up after `timeout_ns`. Returns the last limit.
+priv fn saturate(mut l: Limiter, timeout_ns: u64) -> u64 {
+    let now: u64 = 0
+    for _ in 0..2000 {
+        let held = take(mut l, now, limit_of(l) + 8)
+        // Work beyond the ten workers queues, so latency grows with what is admitted.
+        let latency_ns = MS * std.num.max(held.len(), 10)
+        let late = latency_ns > timeout_ns
+        now += std.num.min(latency_ns, timeout_ns)
+        finish(mut l, move held, now, if late { .Overload } else { .Success })
+        now += 1
+        tick(mut l, now)
+    }
+    limit_of(l)
+}
+
+// The baseline used to learn the queue that Gradient itself built, and the limit passed 1000 here.
+test "under endless demand, gradient doesn't drift, with or without timeouts" {
+    let config = Config { max_limit: 100_000, ..quick(.Gradient(GradientConfig {}), 20) }
+    for timeout_ns in [1_000_000 * MS, 100 * MS] {
+        let l = Limiter.new(config)?
+        let last = saturate(mut l, timeout_ns)
+        close_early(move l)
+        assert last >= 10 && last <= 40
+    }
+}

@@ -1,0 +1,260 @@
+namespace pricolici_http
+
+priv fn config(limit: u64) -> pricolici.Config {
+    pricolici.Config { id: 1, algorithm: .Fixed, initial_limit: limit, min_limit: 4, max_limit: 1000 }
+}
+
+/// Critical for `/critical`, else Normal.
+priv layer ByPath: Policy {
+    fn priority(_meta: http.RequestMeta, req: http.Request) -> pricolici.Priority {
+        if req.path() == b"/critical" { .Critical } else { .Normal }
+    }
+}
+
+priv layer Patient: Policy {
+    fn priority(_meta: http.RequestMeta, _req: http.Request) -> pricolici.Priority { .Normal }
+    fn judge(_outcome: http.Outcome) -> pricolici.Outcome { .Ignored }
+    fn retry_after_secs() -> Option<u64> { .Some(30) }
+}
+
+/// Answers with the number of permits out while it runs.
+priv layer Counting(gate: pricolici_tasks.Gate): http.WorkerHandler {
+    fn handle(_meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        .Reply(http.Response.ok("${gate.snapshot().in_flight}"))
+    }
+}
+
+priv fn request(path: str) -> http.Request {
+    let rx = std.bytes.Bytes.new()
+    rx.push_str(path)
+    let end = path.len().to_u32()
+    let head = http.RequestHead {
+        method: .Get, target: std.bytes.Span { off: 0, len: end }, path_len: end, minor: 1,
+        headers: std.bytes.Span { off: 0, len: 0 }, header_count: 0, content_length: 0, chunked: false,
+        keep_alive: true,
+    }
+    http.Request.from_wire(http.WireRequest { head, body: std.bytes.Span { off: 0, len: 0 } }, move rx)
+}
+
+priv fn status(o: http.Outcome) -> u16 { if o is .Reply(r) { r.status } else { 0 } }
+
+/// Takes permits at Normal until the gate refuses.
+priv fn fill(g: pricolici_tasks.Gate) -> Vec<pricolici.Permit> needs { std.sys.Clock } {
+    let held = Vec.new_linear<pricolici.Permit>()
+    loop {
+        match move g.acquire(.Normal) {
+            .Granted(permit) => held.push_linear(move permit)
+            .Shed(_) => break
+        }
+    }
+    move held
+}
+
+priv fn give_back(g: pricolici_tasks.Gate, move held: Vec<pricolici.Permit>) needs { std.sys.Clock } {
+    for permit in move held {
+        match move g.release(move permit, .Ignored) {
+            .Done => {}
+            .Foreign(stray) => pricolici.Permit.abandon(move stray)
+        }
+    }
+}
+
+test "the handler runs under a permit, which comes back" {
+    provide { std.sys.Clock.Test, ByPath } {
+        let g = pricolici_tasks.Gate.new(config(8))?
+        provide { Counting(g) } {
+            provide { Limited(g) } {
+                let req = request("/")
+                let answer = http.WorkerHandler.handle(http.RequestMeta {}, mut req, .Empty)
+                assert answer is .Reply(r) && r.status == 200 && r.body is .Text(t) && t == "1"
+            }
+        }
+        assert pricolici_tasks.Gate.close(move g) == .Some(0)
+    }
+}
+
+test "a shed request gets 503 with Retry-After, and critical ones still get in" {
+    provide { std.sys.Clock.Test, ByPath } {
+        let g = pricolici_tasks.Gate.new(config(8))?
+        let held = fill(g)
+        provide { Counting(g) } {
+            provide { Limited(g) } {
+                let req = request("/")
+                let refused = http.WorkerHandler.handle(http.RequestMeta {}, mut req, .Empty)
+                assert refused is .Reply(r) && r.status == 503 && r.header("Retry-After") == .Some("1")
+                let urgent = request("/critical")
+                let answer = http.WorkerHandler.handle(http.RequestMeta {}, mut urgent, .Empty)
+                assert status(answer) == 200
+            }
+            provide { Patient } {
+                provide { Limited(g) } {
+                    let req = request("/")
+                    let refused = http.WorkerHandler.handle(http.RequestMeta {}, mut req, .Empty)
+                    assert refused is .Reply(r) && r.header("Retry-After") == .Some("30")
+                }
+            }
+        }
+        assert g.snapshot().sheds_of(.ShareExhausted, .Normal) == 3
+        give_back(g, move held)
+        assert pricolici_tasks.Gate.close(move g) == .Some(0)
+    }
+}
+
+test "without a delay there is no Retry-After" {
+    let r = refusal(.None)
+    assert r.status == 503
+    assert r.header("Retry-After") is .None
+}
+
+test "only answers that mean overload count as overload" {
+    for s in [429u16, 503, 504] { assert usual_judge(.Reply(http.Response.status(s))) == .Overload }
+    for s in [400u16, 404, 500, 502] { assert usual_judge(.Reply(http.Response.status(s))) == .Ignored }
+    for s in [200u16, 204, 304] { assert usual_judge(.Reply(http.Response.status(s))) == .Success }
+    assert usual_judge(.Abort) == .Ignored
+    assert usual_judge(.Sse { head: http.ResponseHead.sse() }) == .Ignored
+}
+
+/// Gives every request a gateway timeout after a millisecond.
+priv layer Failing: http.WorkerHandler needs { std.sys.Clock.TestControl } {
+    fn handle(_meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        std.sys.Clock.Test.advance(std.time.millis(1))
+        .Reply(http.Response.status(504))
+    }
+}
+
+/// The mode after 2000 timeouts from the backend, under the policy that is provided.
+priv fn mode_after_timeouts() -> pricolici.Mode needs {
+    Policy, std.sys.Clock, std.sys.Clock.TestControl
+} fails { pricolici.ConfigError } {
+    let g = pricolici_tasks.Gate.new(config(8))?
+    provide { Failing } {
+        provide { Limited(g) } {
+            for _ in 0..2000 {
+                let req = request("/critical")
+                let _ = http.WorkerHandler.handle(http.RequestMeta {}, mut req, .Empty)
+            }
+        }
+    }
+    let mode = g.mode()
+    let _ = pricolici_tasks.Gate.close(move g)
+    mode
+}
+
+test "the policy decides what an answer teaches the limiter" {
+    provide { std.sys.Clock.Test } {
+        provide { ByPath } { assert mode_after_timeouts()? == .Shedding }
+        // Ignores every answer.
+        provide { Patient } { assert mode_after_timeouts()? == .Normal }
+    }
+}
+
+/// Lets the test decide when a request to `/slow` ends.
+priv shareable service Door {
+    fn knock()
+    fn wait_for_knock() -> bool
+    fn wait_open()
+    fn open()
+}
+
+// Waits end after ten seconds, so that a broken server fails the test instead of hanging it.
+priv const PATIENCE_NS: u64 = 10_000_000_000
+
+priv layer Hall: Door {
+    let knocked: std.sync.WaitFlag = std.sync.WaitFlag.new()
+    let opened: std.sync.WaitFlag = std.sync.WaitFlag.new()
+    fn knock() { knocked.notify_all() }
+    fn wait_for_knock() -> bool { knocked.wait_timeout(PATIENCE_NS) }
+    fn wait_open() { let _ = opened.wait_timeout(PATIENCE_NS) }
+    fn open() { opened.notify_all() }
+}
+
+priv layer Slow: http.WorkerHandler needs { Door } {
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if req.path() == b"/slow" { Door.knock(); Door.wait_open() }
+        .Reply(http.Response.ok("done"))
+    }
+}
+
+priv layer Site: http.Exchange {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add_with_plan(.Get, "/slow", 1, .Worker {})?
+        b.add_with_plan(.Get, "/quick", 2, .Worker {})?
+    }
+    fn handle(_meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        .Reply(http.Response.status(500))
+    }
+}
+
+/// Sends one request and returns the whole reply, or nothing if the network fails.
+priv fn fetch(port: u16, path: str) -> str needs { std.sys.Net } {
+    let reply = std.bytes.Bytes.new()
+    let _ = try ask(port, path, mut reply)
+    std.bytes.Bytes.into_str_lossy(move reply)
+}
+
+priv fn ask(port: u16, path: str, mut reply: std.bytes.Bytes) needs { std.sys.Net } fails { std.sys.IoError } {
+    let c = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer std.sys.Net.close_quiet(move c)
+    std.sys.Net.send(c, "GET $path HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?
+    while reply.len() < 4096 {
+        if std.sys.Net.recv_upto(c, mut reply, 4096 - reply.len())? == 0 { break }
+    }
+}
+
+/// While one request is slow, a second is shed. Afterwards the same request gets through.
+priv fn visit(port: u16) -> bool needs { std.sys.Net, Door, std.tasks.Tasks } {
+    scope {
+        let slow = fork { fetch(port, "/slow") }
+        let started = Door.wait_for_knock()
+        let refused = fetch(port, "/quick")
+        Door.open()
+        let first = std.tasks.Task.join_ok(move slow)
+        let second = fetch(port, "/quick")
+        started && refused.starts_with("HTTP/1.1 503") && refused.contains("Retry-After: 1\r\n")
+            && first.starts_with("HTTP/1.1 200") && second.starts_with("HTTP/1.1 200")
+    }
+}
+
+test "a real server sheds overlapping requests and recovers" {
+    provide {
+        std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live,
+        http.SseHub.None, http.Ticker.None, http.PipeLane.None, Hall, ByPath, Slow, Site
+    } {
+        // At a limit of 4, Normal has one slot. The pool alone would run two requests at once.
+        assert http.WorkerPool.max_workers() >= 2
+        let g = pricolici_tasks.Gate.new(config(4))?
+        let pool = http.WorkerPool.new(http.WorkerConfig { workers: 2 }) catch {
+            http.WorkerLimitExceeded { .. } => { let _ = pricolici_tasks.Gate.close(move g); assert false; return }
+        }
+        let good = provide { Limited(g), http.WorkerLane.FromPool(pool) } { serve(pool) }
+        http.WorkerPool.release(move pool)
+        assert good
+        assert g.snapshot().sheds_of(.ShareExhausted, .Normal) == 1
+        assert pricolici_tasks.Gate.close(move g) == .Some(0)
+    }
+}
+
+priv fn serve(pool: http.WorkerPool) -> bool needs {
+    http.WorkerHandler, http.WorkerLane, http.Exchange, http.SseHub, http.Ticker, http.PipeLane, Door,
+    std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock
+} {
+    scope {
+        let workers = fork { pool.run() }
+        let good = try {
+            let (server, handle) = http.BoundServer.bind(http.ServerConfig { drain_ms: 500 })?
+            let port = server.port()
+            let client = fork {
+                let good = visit(port)
+                handle.shutdown()
+                good
+            }
+            let ran: Option<()> = try http.BoundServer.run(move server)
+            let good = std.tasks.Task.join_ok(move client)
+            http.ServerHandle.release(move handle)
+            ran is .Some(_) && good
+        } catch { std.sys.IoError { .. } => false }
+        pool.close()
+        std.tasks.Task.join_ok(move workers)
+        good
+    }
+}

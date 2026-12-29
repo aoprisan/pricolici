@@ -1,0 +1,131 @@
+/// The drain test, step by step. backend_tests.blood shows what it is for.
+namespace pricolici
+
+/// Tests are due at once, and nothing gives up for a second.
+priv fn testing_config() -> Config {
+    Config {
+        id: 1, algorithm: .Gradient(GradientConfig { test_every: 1 }), initial_limit: 40, min_limit: 4,
+        max_limit: 1000,
+        window: WindowConfig { window_ns: 1, min_samples: 1 }, modes: .None,
+    }
+}
+
+/// Runs one busy window of 1 ms, after which a drain test is due. Returns the time.
+priv fn start_test(mut l: Limiter) -> u64 { burst(mut l, 0, 60, MS, .Success) }
+
+test "a drain test narrows the pool, says so, and leaves every floor alone" {
+    let l = Limiter.new(testing_config())?
+    assert !l.snapshot().testing
+    let now = start_test(mut l)
+    let s = l.snapshot()
+    assert s.testing
+    let limit = s.limit
+    let held = Vec.new_linear<Permit>()
+    assert fill(mut l, mut held, .Normal) == .Testing
+    assert held.len() == limit / 2
+    assert l.snapshot().sheds_of(.Testing, .Normal) == 1
+    // The floors of the others are still there, though the pool is closed.
+    for p in [Priority.Critical, Priority.High, Priority.Low] {
+        let before = held.len()
+        assert fill(mut l, mut held, p) == .Testing
+        assert held.len() - before == floor_of(limit, l.shares, p)
+    }
+    finish(mut l, move held, now + 1, .Ignored)
+    close_early(move l)
+}
+
+test "a drain test times only its own group, and moves the baseline halfway to it" {
+    let l = Limiter.new(testing_config())?
+    let now = start_test(mut l)
+    let before = baseline_ns(l.latency) ?? 0
+    assert before == MS
+    // Older work isn't in flight any more, so the group forms at the next tick.
+    tick(mut l, now + 1)
+    assert l.drain.phase == .Timing
+    let group = take(mut l, now + 1, 60)
+    assert group.len() == l.drain.wanted
+    finish(mut l, move group, now + 1 + 3 * MS, .Success)
+    tick(mut l, now + 2 + 3 * MS)
+    assert !l.snapshot().testing
+    assert baseline_ns(l.latency) == .Some(2 * MS)
+    close_early(move l)
+}
+
+test "a drain test gives up on hung work and opens the pool again" {
+    let l = Limiter.new(testing_config())?
+    let hung = take(mut l, 0, 39)
+    let now = burst(mut l, 0, 1, MS, .Success)
+    assert l.snapshot().testing
+    let before = baseline_ns(l.latency)
+    tick(mut l, now + 900 * MS)
+    assert l.drain.phase == .Draining
+    tick(mut l, now + 1100 * MS)
+    assert !l.snapshot().testing
+    assert baseline_ns(l.latency) == before
+    finish(mut l, move hung, now + 1101 * MS, .Ignored)
+    close_early(move l)
+}
+
+/// Gives up on a group of ten after `returned` came back. Returns what it measured.
+priv fn give_up(returned: u64) -> Option<u64> {
+    let d = Drain { phase: .Timing, number: 5, wanted: 10 }
+    for _ in 0..10 { assert join(mut d) == 5 }
+    // The group is full.
+    assert join(mut d) == 0
+    for _ in 0..returned { leave(mut d, 5, .Some(100)) }
+    // Permits outside the group, and from an earlier test, change nothing.
+    leave(mut d, 0, .Some(9999))
+    leave(mut d, 4, .Some(9999))
+    let c = WindowConfig { window_max_ns: 1000 }
+    assert step_drain(mut d, 1399, 10, 20, 100, c) is .None
+    let measured = step_drain(mut d, 1, 10, 20, 100, c)
+    assert d.phase == .Settling
+    measured
+}
+
+test "a group that is mostly missing isn't believed, because the fast ones return first" {
+    assert give_up(4) is .None
+    assert give_up(5) == .Some(100)
+}
+
+test "a group without latencies teaches nothing" {
+    let d = Drain { phase: .Timing, number: 1, wanted: 1 }
+    let number = join(mut d)
+    leave(mut d, number, .None)
+    assert step_drain(mut d, 1, 0, 20, 100, WindowConfig {}) is .None
+    assert d.phase == .Settling
+}
+
+test "test numbers wrap round without using 0" {
+    let d = Drain { number: std.u64.MAX }
+    start_drain(mut d)
+    assert d.number == 1
+}
+
+test "a test never narrows the pool below the floors" {
+    let shares = Shares {}
+    assert narrowed(100, shares, 500) == 50
+    assert narrowed(4, shares, 500) == 4
+    assert narrowed(6, shares, 500) == 4
+}
+
+test "after a test, results are left out until its own work has gone" {
+    let d = Drain { phase: .Settling }
+    let c = WindowConfig {}
+    assert step_drain(mut d, 199, 0, 20, 100, c) is .None
+    assert d.phase == .Settling
+    assert step_drain(mut d, 1, 0, 20, 100, c) is .None
+    assert d.phase == .Resting
+}
+
+test "one absurd latency doesn't stretch a drain test for hours" {
+    let l = Limiter.new(testing_config())?
+    // The clock leaps to an hour and back while work is out.
+    let now = burst(mut l, 0, 60, LATENCY_CEILING, .Success)
+    assert l.snapshot().testing
+    now = 0
+    for _ in 0..2000 { now = burst(mut l, now, 60, MS, .Success) }
+    assert (l.latency.recent_ns ?? 0) == MS
+    assert (baseline_ns(l.latency) ?? 0) < 2 * MS
+    close_early(move l)
+}

@@ -1,0 +1,246 @@
+/// An exhaustive model of admission, and the real limiter checked against it.
+namespace pricolici
+
+/// Permits out, by priority.
+@derive(Copy, Eq, Hash, Show)
+priv struct Out { n: [u64; 4] }
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Act { Ask(u64), Return(u64) }
+
+/// A limit of 8 with shares 250, 250, 0 and 0. The floors and the pool are written out by hand, and
+/// admission is counted in pool slots, so this doesn't repeat the code it checks.
+@derive(Copy)
+priv struct Slots { floors: [u64; 4], pool: u64 }
+
+priv const LIMIT: u64 = 8
+
+priv fn slots() -> Slots { Slots { floors: [2, 2, 1, 1], pool: 2 } }
+
+priv fn grants(m: Slots, s: Out, rank: u64) -> bool {
+    let borrowed: u64 = 0
+    for i in 0..PRIORITY_COUNT { borrowed += std.u64.saturating_sub(s.n[i], m.floors[i]) }
+    s.n[rank] < m.floors[rank] || borrowed < m.pool
+}
+
+impl verify.Model<Out, Act> for Slots {
+    fn init(_m: Self, mut out: Vec<Out>) { out.push(Out { n: [0; 4] }) }
+
+    fn actions(_m: Self, s: Out, mut out: Vec<Act>) {
+        for rank in 0..PRIORITY_COUNT {
+            out.push(.Ask(rank))
+            if s.n[rank] > 0 { out.push(.Return(rank)) }
+        }
+    }
+
+    fn step(m: Self, s: Out, a: Act) -> Option<Out> {
+        let next = s
+        match a {
+            .Ask(rank) => if grants(m, s, rank) { next.n[rank] += 1 }
+            .Return(rank) => {
+                if s.n[rank] == 0 { return .None }
+                next.n[rank] -= 1
+            }
+        }
+        .Some(next)
+    }
+
+    fn check(m: Self, s: Out, mut broken: Vec<verify.FailureId>) {
+        if total(s.n) > LIMIT { broken.push(verify.FailureId.invariant("state", .Custom("over_limit"))) }
+        // Whatever the others hold, a priority below its floor still finds a slot.
+        for rank in 0..PRIORITY_COUNT {
+            if s.n[rank] < m.floors[rank] && total(s.n) >= LIMIT {
+                broken.push(verify.FailureId.invariant("state", .Custom("starved")))
+            }
+        }
+    }
+}
+
+impl verify.Named<Act> for Slots {
+    fn action_name(_m: Self, a: Act) -> str {
+        match a {
+            .Ask(_) => "ask"
+            .Return(_) => "return"
+        }
+    }
+}
+
+/// The real limiter. `verify` can't hold a linear value, so this keeps the actions so far and replays
+/// them on a fresh limiter to see where they lead.
+priv struct Replay { log: Vec<Act> }
+
+/// What an honest limiter can't report, so any mismatch fails.
+priv fn wrong() -> Out { Out { n: [std.u64.MAX; 4] } }
+
+priv fn replay(log: [Act]) -> Out {
+    let shifts: Vec<Shift> = []
+    for a in log { shifts.push(.Do(a)) }
+    replay_moving(shifts)
+}
+
+/// Replays the log, moving the limit and mode directly where it says so.
+priv fn replay_moving(log: [Shift]) -> Out {
+    let config = Config {
+        id: 1, algorithm: .Fixed, initial_limit: LIMIT, min_limit: 4, max_limit: LIMIT,
+        shares: Shares { critical: 250, high: 250, normal: 0, low: 0 },
+        modes: .Some(ModeConfig {}),
+    }
+    let l = match move (try Limiter.new(config)) {
+        .Ok(made) => made
+        .Err(_) => return wrong()
+    }
+    // One list of permits for each priority.
+    let held = Vec.new_linear<Vec<Permit>>()
+    for _ in 0..PRIORITY_COUNT { held.push_linear(Vec.new_linear<Permit>()) }
+    let honest = true
+    for a in log {
+        match a {
+            .Limit(limit) => l.limit = limit * LIMIT_UNIT
+            .Mode(mode) => {
+                l.mode = mode_at(mode)
+                l.room = if mode == 2 { 1 } else { 3 }
+            }
+            .Do(.Ask(rank)) => match move l.acquire(0, Priority.from_rank(rank) ?? .Low) {
+                .Granted(permit) => held[rank].push_linear(move permit)
+                .Shed(_) => {}
+            }
+            .Do(.Return(rank)) => match move (try held[rank].pop_linear()) {
+                .Ok(permit) => match move l.release(move permit, 0, .Success) {
+                    .Done => {}
+                    .Foreign(p) => {
+                        Permit.abandon(move p)
+                        honest = false
+                    }
+                }
+                .Err(_) => honest = false
+            }
+        }
+    }
+    let s = l.snapshot()
+    let seen = Out { n: [held[0].len(), held[1].len(), held[2].len(), held[3].len()] }
+    for rank in 0..PRIORITY_COUNT {
+        honest = honest && s.in_flight_of(Priority.from_rank(rank) ?? .Low) == seen.n[rank]
+    }
+    honest = honest && s.in_flight == total(seen.n)
+    Vec.drain_with(move held) { move permits => honest = give_back(mut l, move permits) && honest }
+    honest = Limiter.close(move l) == 0 && honest
+    if honest { seen } else { wrong() }
+}
+
+impl verify.Sut<Out, Act> for Replay {
+    fn reset(mut sut: Self) { sut.log.clear() }
+
+    fn apply(mut sut: Self, a: Act) fails { verify.Refused } {
+        if a is .Return(rank) && replay(sut.log).n[rank] == 0 { fail verify.Refused {} }
+        sut.log.push(a)
+    }
+
+    fn observe(sut: Self) -> Out { replay(sut.log) }
+}
+
+test "in-flight equals the permits out, in every reachable state" {
+    let spec = verify.spec<Slots, Out, Act>(slots())
+    let space = spec.explore(.{ name: "admission" })
+    let sut = Replay { log: [] }
+    spec.conform(space, mut sut, .{ name: "admission" })
+}
+
+test "the model notices a pool that is one slot too big" {
+    let mutant = verify.spec<Slots, Out, Act>(Slots { pool: 3, ..slots() })
+    let proof = mutant.try_explore(.{ name: "admission" }).verdict
+    verify.breaks("big_pool", proof, .{}).assert_caught()
+}
+
+/// The same shares while the limit moves between 8 and 4, as cuts and growth do, and the mode changes.
+/// Modes are 0 for Normal, 1 for Degraded, and 2 and 3 for Shedding with room for 1 or 3 others.
+@derive(Copy, Eq, Hash, Show)
+priv struct Moving { out: Out, limit: u64, mode: u64 }
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Shift { Do(Act), Limit(u64), Mode(u64) }
+
+@derive(Copy)
+priv struct Cuts {}
+
+/// The admission rule as DESIGN.md states it, with the floors written out by hand.
+priv fn admits(s: Moving, rank: u64) -> bool {
+    let floors: [u64; 4] = if s.limit == 8 { [2, 2, 1, 1] } else { [1, 1, 1, 1] }
+    let n = total(s.out.n)
+    if n >= s.limit { return false }
+    if s.mode >= 2 { return rank == 0 || n - s.out.n[0] < (if s.mode == 2 { 1 } else { 3 }) }
+    // Degraded: Low has its one reserved slot and no more.
+    if s.mode == 1 && rank == 3 { return s.out.n[3] == 0 }
+    let unused: u64 = 0
+    for i in 0..PRIORITY_COUNT {
+        if i != rank { unused += std.u64.saturating_sub(floors[i], s.out.n[i]) }
+    }
+    s.out.n[rank] < floors[rank] || n + unused < s.limit
+}
+
+impl verify.Model<Moving, Shift> for Cuts {
+    fn init(_m: Self, mut out: Vec<Moving>) { out.push(Moving { out: Out { n: [0; 4] }, limit: 8, mode: 0 }) }
+
+    fn actions(_m: Self, s: Moving, mut out: Vec<Shift>) {
+        for rank in 0..PRIORITY_COUNT {
+            out.push(.Do(.Ask(rank)))
+            if s.out.n[rank] > 0 { out.push(.Do(.Return(rank))) }
+        }
+        out.push(.Limit(12 - s.limit))
+        for mode in 0..4 { if mode != s.mode { out.push(.Mode(mode)) } }
+    }
+
+    fn step(_m: Self, s: Moving, a: Shift) -> Option<Moving> {
+        let next = s
+        match a {
+            .Do(.Ask(rank)) => if admits(s, rank) { next.out.n[rank] += 1 }
+            .Do(.Return(rank)) => {
+                if s.out.n[rank] == 0 { return .None }
+                next.out.n[rank] -= 1
+            }
+            .Limit(limit) => next.limit = limit
+            .Mode(mode) => next.mode = mode
+        }
+        .Some(next)
+    }
+
+    fn check(_m: Self, s: Moving, mut broken: Vec<verify.FailureId>) {
+        // Over a limit of 4 is fine just after a cut. Over the highest limit never is.
+        if total(s.out.n) > 8 { broken.push(verify.FailureId.invariant("state", .Custom("over_limit"))) }
+    }
+}
+
+impl verify.Named<Shift> for Cuts {
+    fn action_name(_m: Self, a: Shift) -> str {
+        match a {
+            .Do(.Ask(_)) => "ask"
+            .Do(.Return(_)) => "return"
+            .Limit(_) => "limit"
+            .Mode(_) => "mode"
+        }
+    }
+}
+
+priv struct MovingReplay { log: Vec<Shift>, limit: u64, mode: u64 }
+
+impl verify.Sut<Moving, Shift> for MovingReplay {
+    fn reset(mut sut: Self) {
+        sut.log.clear()
+        sut.limit = 8
+        sut.mode = 0
+    }
+
+    fn apply(mut sut: Self, a: Shift) fails { verify.Refused } {
+        if a is .Limit(limit) { sut.limit = limit }
+        if a is .Mode(mode) { sut.mode = mode }
+        sut.log.push(a)
+    }
+
+    fn observe(sut: Self) -> Moving { Moving { out: replay_moving(sut.log), limit: sut.limit, mode: sut.mode } }
+}
+
+test "admission stays right while the limit and the mode change, in every reachable state" {
+    let spec = verify.spec<Cuts, Moving, Shift>(Cuts {})
+    let space = spec.explore(.{ name: "cuts" })
+    let sut = MovingReplay { log: [], limit: 8, mode: 0 }
+    spec.conform(space, mut sut, .{ name: "cuts" })
+}

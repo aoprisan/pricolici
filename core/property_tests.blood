@@ -1,0 +1,226 @@
+/// Properties over arbitrary input. `blood test` replays failures from the token it prints.
+namespace pricolici
+
+priv fn any_priority(mut t: std.Tape) -> Priority {
+    Priority.from_rank(t.pick(PRIORITY_COUNT)) ?? .Low
+}
+
+/// Shares that pass the config check, including ones that use all 1000 thousandths.
+priv fn any_shares(mut t: std.Tape) -> Shares { shares_within(mut t, 1000) }
+
+/// Shares that add up to `most` at most.
+priv fn shares_within(mut t: std.Tape, most: u64) -> Shares {
+    let critical = t.uint_span(0, most)
+    let high = t.uint_span(0, most - critical)
+    let normal = t.uint_span(0, most - critical - high)
+    let rest = most - critical - high - normal
+    let low = if t.bool() { rest } else { t.uint_span(0, rest) }
+    Shares { critical, high, normal, low }
+}
+
+/// A valid limit, small half the time.
+priv fn any_limit(mut t: std.Tape) -> u64 {
+    if t.bool() { t.uint_span(4, 20) } else { t.uint_span(4, LIMIT_CEILING) }
+}
+
+/// Mostly extreme times, in no order.
+priv fn any_time(mut t: std.Tape) -> u64 {
+    match t.pick(3) {
+        0 => 0
+        1 => std.u64.MAX
+        _ => t.draw<u64>()
+    }
+}
+
+test "every floor is at least one, and together they fit in the limit" {
+    verify.property(seed: 11, trials: 2000) { mut t =>
+        let limit = any_limit(mut t)
+        let shares = any_shares(mut t)
+        let sum: u64 = 0
+        let least = std.u64.MAX
+        for rank in 0..PRIORITY_COUNT {
+            let floor = floor_of(limit, shares, Priority.from_rank(rank) ?? .Low)
+            sum += floor
+            least = std.num.min(least, floor)
+        }
+        least >= 1 && sum <= limit
+    }
+}
+
+test "nothing is admitted at or above the limit, even far above it" {
+    verify.property(seed: 12, trials: 2000) { mut t =>
+        let limit = any_limit(mut t)
+        let shares = any_shares(mut t)
+        // Any split of a total between the limit and three times the ceiling: a limit cut leaves this.
+        let over = t.uint_span(limit, 3 * LIMIT_CEILING)
+        let a = t.uint_span(0, over)
+        let b = t.uint_span(0, over - a)
+        let c = t.uint_span(0, over - a - b)
+        let width = t.uint_span(0, limit)
+        let in_flight = [a, b, c, over - a - b - c]
+        refusal(limit, width, shares, in_flight, any_priority(mut t)) == .Some(.LimitReached)
+    }
+}
+
+test "below its floor and below the limit, every priority is admitted" {
+    verify.property(seed: 13, trials: 2000) { mut t =>
+        let limit = any_limit(mut t)
+        let shares = any_shares(mut t)
+        let p = any_priority(mut t)
+        let mine = t.uint_span(0, floor_of(limit, shares, p) - 1)
+        // Give everything else that fits to one other priority.
+        let in_flight: [u64; 4] = [0; 4]
+        in_flight[p.rank()] = mine
+        in_flight[(p.rank() + 1) % PRIORITY_COUNT] = t.uint_span(0, limit - 1 - mine)
+        refusal(limit, t.uint_span(0, limit), shares, in_flight, p) is .None
+    }
+}
+
+priv fn any_overload(mut t: std.Tape) -> OverloadConfig {
+    OverloadConfig { threshold: t.uint_span(1, 1000), keep: t.uint_span(1, 999) }
+}
+
+priv fn any_algorithm(mut t: std.Tape) -> Algorithm {
+    match t.pick(3) {
+        0 => .Fixed
+        1 => .Aimd(AimdConfig { overload: any_overload(mut t) })
+        _ => {
+            let test_keep = t.uint_span(1, 999)
+            .Gradient(GradientConfig {
+                overload: any_overload(mut t),
+                tolerance: t.uint_span(1000, std.num.min(10_000, 999_999 / test_keep)),
+                test_every: t.uint_span(1, 5),
+                test_keep,
+                smoothing: t.uint_span(1, 1000),
+                headroom: t.uint_span(1, 1000),
+            })
+        }
+    }
+}
+
+/// Any valid config. Windows are short half the time, so that many of them close.
+priv fn any_config(mut t: std.Tape) -> Config {
+    let max_limit = any_limit(mut t)
+    let min_limit = t.uint_span(4, max_limit)
+    let window_ns = if t.bool() { t.uint_span(1, 50) } else { t.uint_span(1, std.u64.MAX) }
+    let algorithm = any_algorithm(mut t)
+    let most: u64 = if algorithm is .Gradient(g) { g.test_keep } else { 1000 }
+    Config {
+        id: t.draw<u64>(),
+        algorithm,
+        initial_limit: t.uint_span(min_limit, max_limit),
+        min_limit,
+        max_limit,
+        shares: shares_within(mut t, most),
+        window: WindowConfig {
+            window_ns,
+            window_max_ns: if t.bool() { window_ns } else { t.uint_span(window_ns, std.u64.MAX) },
+            min_samples: t.uint_span(1, 4),
+            baseline_windows: t.uint_span(1, 1_000_000),
+            clock_slack_ns: if t.bool() { 10 } else { t.draw<u64>() },
+        },
+        modes: if t.pick(5) == 0 { .None } else { .Some(any_modes(mut t)) },
+    }
+}
+
+/// One call: ask at a priority, or return the newest permit with an outcome.
+@derive(Copy)
+priv struct Call { now_ns: u64, ask: Option<Priority>, outcome: Outcome }
+
+/// Times that mostly creep forwards from `now_ns`, and sometimes stop, go back or leap.
+priv fn next_time(mut t: std.Tape, now_ns: u64) -> u64 {
+    match t.pick(8) {
+        0 => any_time(mut t)
+        1 => std.u64.saturating_sub(now_ns, t.uint_span(0, 100))
+        2 => now_ns
+        _ => std.u64.saturating_add(now_ns, t.uint_span(1, 100))
+    }
+}
+
+priv fn any_calls(mut t: std.Tape) -> Vec<Call> {
+    let calls: Vec<Call> = []
+    let now_ns = any_time(mut t)
+    for _ in 0..t.pick(120) {
+        now_ns = next_time(mut t, now_ns)
+        calls.push(Call {
+            now_ns,
+            ask: if t.pick(5) < 3 { .Some(any_priority(mut t)) } else { .None },
+            outcome: match t.pick(4) {
+                0 => .Overload
+                1 => .Ignored
+                _ => .Success
+            },
+        })
+    }
+    calls
+}
+
+/// Runs the calls and returns the last snapshot, or `None` if the limiter broke a promise.
+priv fn run(config: Config, calls: [Call]) -> Option<Snapshot> {
+    let l = match move (try Limiter.new(config)) {
+        .Ok(made) => made
+        .Err(_) => return .None
+    }
+    let held = Vec.new_linear<Permit>()
+    let ok = true
+    let asked: u64 = 0
+    let granted: u64 = 0
+    for call in calls {
+        if call.ask is .Some(priority) {
+            asked += 1
+            tick(mut l, call.now_ns)
+            let before = l.snapshot()
+            let answer = l.acquire(call.now_ns, priority)
+            // Low isn't starved: outside Shedding, below its floor and below the limit, it gets in.
+            let floor = floor_of(before.limit, config.shares, priority)
+            let owed = before.mode != .Shedding && before.in_flight < before.limit
+                && before.in_flight_of(priority) < floor
+            if owed { ok = ok && answer is .Granted(_) }
+            match move answer {
+                .Granted(permit) => {
+                    granted += 1
+                    held.push_linear(move permit)
+                    let s = l.snapshot()
+                    ok = ok && s.in_flight <= s.limit
+                }
+                .Shed(_) => {}
+            }
+        } else if (try held.pop_linear()) is .Ok(permit) {
+            match move l.release(move permit, call.now_ns, call.outcome) {
+                .Done => {}
+                .Foreign(p) => {
+                    Permit.abandon(move p)
+                    ok = false
+                }
+            }
+        }
+        let s = l.snapshot()
+        ok = ok && s.in_flight == held.len() && within(s.limit, config.min_limit, config.max_limit)
+    }
+    let s = l.snapshot()
+    let shed: u64 = 0
+    for rank in 0..PRIORITY_COUNT {
+        let p = Priority.from_rank(rank) ?? .Low
+        shed += s.sheds_of(.LimitReached, p) + s.sheds_of(.ShareExhausted, p) + s.sheds_of(.Testing, p)
+        shed += s.sheds_of(.ModeShedding, p)
+    }
+    ok = ok && asked == granted + shed
+    ok = give_back(mut l, move held) && ok
+    ok = Limiter.close(move l) == 0 && ok
+    if ok { .Some(s) } else { .None }
+}
+
+test "any calls keep the count honest and the limit in range, and never trap" {
+    verify.property(seed: 14, trials: 1500) { mut t =>
+        let config = any_config(mut t)
+        run(config, any_calls(mut t)).is_some()
+    }
+}
+
+test "the same calls give the same answers" {
+    verify.property(seed: 15, trials: 200) { mut t =>
+        let config = any_config(mut t)
+        let calls = any_calls(mut t)
+        run(config, calls) == run(config, calls)
+    }
+}

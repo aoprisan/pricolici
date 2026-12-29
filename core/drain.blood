@@ -1,0 +1,90 @@
+/// Drain tests: how Gradient tells a slow service from a queue of its own making.
+///
+/// Now and then the limiter admits less, waits for the extra work to finish, and times one group of
+/// requests. If they are faster, the latency was its own queue. If not, the service really is slower.
+namespace pricolici
+
+@derive(Copy, Eq, Show)
+priv enum Phase {
+    /// No test is running.
+    Resting,
+    /// The pool is narrowed, and older work is still finishing.
+    Draining,
+    /// The pool is narrowed, and the group is being timed.
+    Timing,
+    /// The pool is open again, but results are still from work that started under the test.
+    Settling,
+}
+
+@derive(Copy, Eq, Show)
+priv struct Drain {
+    phase: Phase = .Resting,
+    /// Time since the last test ended, or since this one started, or since settling started.
+    elapsed_ns: u64 = 0,
+    /// Tells this test's group from an earlier one that is late. 0 is never used.
+    number: u64 = 0,
+    /// How many requests to time.
+    wanted: u64 = 0,
+    joined: u64 = 0,
+    returned: u64 = 0,
+    samples: u64 = 0,
+    latency_sum_ns: u64 = 0,
+}
+
+/// Whether the pool is narrowed.
+priv fn is_narrow(d: Drain) -> bool { d.phase is .Draining | .Timing }
+
+/// How much work a test lets in: the kept part of the limit, but never less than the floors need.
+priv fn narrowed(limit: u64, shares: Shares, keep: u64) -> u64 {
+    let floors: u64 = 0
+    for rank in 0..PRIORITY_COUNT {
+        floors += floor_of(limit, shares, Priority.from_rank(rank) ?? .Low)
+    }
+    std.num.max(limit * keep / 1000, floors)
+}
+
+/// The number to put in a new permit: this test's if the group still has room, or else 0.
+priv fn join(mut d: Drain) -> u64 {
+    if d.phase != .Timing || d.joined >= d.wanted { return 0 }
+    d.joined += 1
+    d.number
+}
+
+/// Takes back a permit that may be in the group. `latency_ns` is `None` if it has no usable latency.
+priv fn leave(mut d: Drain, number: u64, latency_ns: Option<u64>) {
+    if number == 0 || number != d.number || d.phase != .Timing { return }
+    d.returned += 1
+    if latency_ns is .Some(ns) {
+        d.samples += 1
+        d.latency_sum_ns = std.u64.saturating_add(d.latency_sum_ns, ns)
+    }
+}
+
+priv fn start_drain(mut d: Drain) {
+    d = Drain { phase: .Draining, number: std.num.max(std.u64.wrapping_add(d.number, 1), 1) }
+}
+
+/// Moves the test along. Returns the group's mean latency when a test ends with one.
+priv fn step_drain(
+    mut d: Drain, elapsed_ns: u64, in_flight: u64, width: u64, recent_ns: u64, c: WindowConfig,
+) -> Option<u64> {
+    d.elapsed_ns = std.u64.saturating_add(d.elapsed_ns, elapsed_ns)
+    if d.phase == .Settling && d.elapsed_ns >= std.u64.saturating_mul(recent_ns, 2) {
+        d.phase = .Resting
+    }
+    if !is_narrow(d) { return .None }
+    if d.phase == .Draining && in_flight <= width {
+        d.phase = .Timing
+        d.wanted = std.num.max(c.min_samples, width)
+    }
+    let complete = d.phase == .Timing && d.returned >= d.wanted
+    // Hung work, or too little of it, must not keep the pool narrow for ever.
+    let patience = std.u64.saturating_add(c.window_max_ns, std.u64.saturating_mul(recent_ns, 4))
+    if !complete && d.elapsed_ns < patience { return .None }
+    // The first to return are the fastest, so a group with many missing would read too low.
+    let usable = d.samples > 0 && d.returned >= d.joined - d.joined / 2
+    let mean = if usable { Option.Some(d.latency_sum_ns / d.samples) } else { .None }
+    d.phase = .Settling
+    d.elapsed_ns = 0
+    mean
+}

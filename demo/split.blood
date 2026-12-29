@@ -1,0 +1,129 @@
+/// Tells the two changes of modes apart: neither, each alone, and both.
+namespace demo
+
+priv const NEITHER: u64 = 0
+priv const LATENCY: u64 = 1
+priv const ROOM: u64 = 2
+priv const BOTH: u64 = 3
+
+/// One version and entry in one setting, seed by seed and in total.
+priv struct Cell {
+    good: Vec<u64>,
+    critical: Vec<u64>,
+    all: Count,
+}
+
+priv fn cell(runs: [Count], version: u64, setting: u64, entry: u64) -> Cell {
+    let c = Cell { good: [], critical: [], all: Count {} }
+    for seed in 0..SEEDS {
+        let x = runs[place(version, setting, entry, seed)]
+        c.good.push(x.good)
+        c.critical.push(x.critical_good)
+        c.all.offered += x.offered
+        c.all.good += x.good
+        c.all.critical += x.critical
+        c.all.critical_good += x.critical_good
+        c.all.early += x.early
+        c.all.early_good += x.early_good
+    }
+    c
+}
+
+/// How much Critical's good answers change from one version to another in the worst setting, in tenths of a
+/// point.
+priv fn worst_critical(runs: [Count], from_version: u64, to_version: u64, entry: u64) -> i64 {
+    let worst: i64 = 1000
+    for setting in 0..2 * SPLIT_LOADS.len() {
+        let a = cell(runs, from_version, setting, entry).all
+        let b = cell(runs, to_version, setting, entry).all
+        let change = (b.critical_good.to_i64() - a.critical_good.to_i64()) * 1000 / a.critical.to_i64()
+        worst = std.num.min(worst, change)
+    }
+    worst
+}
+
+priv fn points(x: i64) -> str {
+    if x < 0 { "-${tenths((0 - x).to_u64())}" } else { "+${tenths(x.to_u64())}" }
+}
+
+/// Settings where `version` has more good answers than the old modes, and where it has fewer.
+priv fn tally(runs: [Count], version: u64, entry: u64) -> (u64, u64) {
+    let wins: u64 = 0
+    let losses: u64 = 0
+    for setting in 0..2 * SPLIT_LOADS.len() {
+        let a = cell(runs, NEITHER, setting, entry)
+        let b = cell(runs, version, setting, entry)
+        let v = verdict(b.good, a.good, a.all.offered)
+        if v.starts_with("**wins**") { wins += 1 }
+        if v.starts_with("**loses**") { losses += 1 }
+    }
+    (wins, losses)
+}
+
+/// How far Gradient with modes is below Gradient without, before the trouble in one setting, in tenths of
+/// a point. Entry 1 is Gradient, and entry 4 is Gradient without modes.
+priv fn healthy_gap(runs: [Count], version: u64, setting: u64) -> i64 {
+    let a = cell(runs, version, setting, 1).all
+    let b = cell(runs, version, setting, 4).all
+    (b.early_good.to_i64() - a.early_good.to_i64()) * 1000 / a.early.to_i64()
+}
+
+priv fn yes(b: bool) -> str { if b { "met" } else { "**not met**" } }
+
+/// Reads lines from [[counts]] for all four versions, and returns Markdown.
+pub fn split(text: str) -> Option<str> {
+    let runs = read(text, ["neither", "latency", "room", "both"], SPLIT_LOADS) ?? { return .None }
+    let names = ["Neither", "Only latency", "Only room", "Both"]
+    let list = judged()
+
+    let out = "### The three criteria\n\n| Modes | 1. Healthy: Gradient below no modes at 850/s "
+    out.push("| 2. More good: wins, losses of 8 (Fixed 20; Gradient) ")
+    out.push("| 3. Critical, worst setting (Fixed 20; Gradient) |\n|---|---|---|---|\n")
+    for v in LATENCY..BOTH + 1 {
+        let gap = healthy_gap(runs, v, 2)
+        let (fw, fl) = tally(runs, v, 0)
+        let (gw, gl) = tally(runs, v, 1)
+        let f = worst_critical(runs, NEITHER, v, 0)
+        let g = worst_critical(runs, NEITHER, v, 1)
+        out.push("| ${names[v]} | ${points(0 - gap)}: ${yes(gap <= 10)}")
+        out.push(" | $fw, $fl; $gw, $gl: ${yes(fw >= 5 && fl <= 1 && gw >= 5 && gl <= 1)}")
+        out.push(" | ${points(f)}; ${points(g)}: ${yes(f >= -20 && g >= -20)} |\n")
+    }
+
+    out.push("\n### What each change does to Critical in its worst setting, points\n\n")
+    out.push("| Limiter | Latency, alone | Latency, added to room | Room, alone | Room, added to latency |\n")
+    out.push("|---|---|---|---|---|\n")
+    for e in 0..4 {
+        out.push("| ${list[e].name()} | ${points(worst_critical(runs, NEITHER, LATENCY, e))}")
+        out.push(" | ${points(worst_critical(runs, ROOM, BOTH, e))}")
+        out.push(" | ${points(worst_critical(runs, NEITHER, ROOM, e))}")
+        out.push(" | ${points(worst_critical(runs, LATENCY, BOTH, e))} |\n")
+    }
+
+    for what in 0..3 {
+        let title = ["Good answers", "Good answers for Critical", "Good answers before the trouble"]
+        for e in 0..4 {
+            out.push("\n### ${title[what]}, %: ${list[e].name()}\n\n")
+            out.push("| Setting | Neither | Only latency | Only room | Both |\n|---|---|---|---|---|\n")
+            for setting in 0..2 * SPLIT_LOADS.len() {
+                out.push("| ${setting_name(SPLIT_LOADS, setting)}")
+                let old = cell(runs, NEITHER, setting, e)
+                for v in 0..4 {
+                    let c = cell(runs, v, setting, e)
+                    out.push(" | ")
+                    if what == 0 {
+                        out.push(percent(c.all.good, c.all.offered))
+                        if v > 0 { out.push(" ${verdict(c.good, old.good, c.all.offered)}") }
+                    } else if what == 1 {
+                        out.push(percent(c.all.critical_good, c.all.critical))
+                        if v > 0 { out.push(" ${verdict(c.critical, old.critical, c.all.critical)}") }
+                    } else {
+                        out.push(percent(c.all.early_good, c.all.early))
+                    }
+                }
+                out.push(" |\n")
+            }
+        }
+    }
+    .Some(out)
+}

@@ -1,0 +1,225 @@
+/// Configuration, checked once by [[Limiter.new]] so that no later call can meet a bad one.
+namespace pricolici
+
+/// The largest limit a limiter accepts.
+pub const LIMIT_CEILING: u64 = 1_000_000
+
+/// Reserved slots for each priority, in thousandths of the limit beyond the first four slots.
+///
+/// Every priority also gets one slot, whatever its share. The shares may add up to 1000 at most, and
+/// what they leave is the pool that all priorities use.
+@derive(Copy, Eq, Show)
+pub struct Shares {
+    pub critical: u64 = 100,
+    pub high: u64 = 100,
+    pub normal: u64 = 100,
+    pub low: u64 = 50,
+}
+
+/// The share of one priority, in thousandths.
+pub fn Shares.of(s: Shares, p: Priority) -> u64 {
+    match p {
+        .Critical => s.critical
+        .High => s.high
+        .Normal => s.normal
+        .Low => s.low
+    }
+}
+
+/// How the limit is chosen.
+@derive(Copy, Eq, Show)
+pub enum Algorithm {
+    /// The limit stays at `initial_limit`. The baseline for comparison.
+    Fixed,
+    /// Adds one slot after each busy window, and cuts on overload.
+    Aimd(AimdConfig),
+    /// Compares recent latency with the baseline, and also cuts on overload.
+    Gradient(GradientConfig),
+}
+
+/// When overloads cut the limit, and by how much.
+@derive(Copy, Eq, Show)
+pub struct OverloadConfig {
+    /// Cut when at least this many thousandths of a window's results are overloads. 1 to 1000.
+    pub threshold: u64 = 10,
+    /// Keep this many thousandths of the limit after a cut. 1 to 999.
+    pub keep: u64 = 900,
+}
+
+@derive(Copy, Eq, Show)
+pub struct AimdConfig {
+    pub overload: OverloadConfig = OverloadConfig {},
+}
+
+@derive(Copy, Eq, Show)
+pub struct GradientConfig {
+    pub overload: OverloadConfig = OverloadConfig {},
+    /// Latency up to this many thousandths of the baseline is fine. 1000 to 10000.
+    pub tolerance: u64 = 1500,
+    /// How far to move towards each new estimate, in thousandths. 1 to 1000.
+    pub smoothing: u64 = 200,
+    /// Slots to try for beyond each estimate. 1 to 1000.
+    pub headroom: u64 = 4,
+    /// Rest this many windows, or this many times the recent latency if that is longer, between tests
+    /// of whether latency is the limiter's own doing. 1 to 1000000.
+    pub test_every: u64 = 50,
+    /// How much of the limit stays open during a test, in thousandths. 1 to 999.
+    ///
+    /// `tolerance * test_keep` must be below 1000000, or a test couldn't tell a queue from a slow
+    /// service. The shares may not add up to more than this.
+    pub test_keep: u64 = 500,
+}
+
+/// How results are grouped before the limiter learns from them.
+@derive(Copy, Eq, Show)
+pub struct WindowConfig {
+    /// A window closes after this long, given `min_samples` results. At least 1.
+    pub window_ns: u64 = 100_000_000,
+    /// It closes after this long with any result at all. At least `window_ns`.
+    pub window_max_ns: u64 = 1_000_000_000,
+    /// At least 1.
+    pub min_samples: u64 = 10,
+    /// How many windows the latency baseline averages over. 1 to 1000000.
+    pub baseline_windows: u64 = 600,
+    /// The clock may step back this far without being taken for a reset.
+    pub clock_slack_ns: u64 = 1_000_000_000,
+}
+
+/// A level that the signals can reach.
+@derive(Copy, Eq, Show)
+pub struct Threshold {
+    /// Overloads, in thousandths of a window's results.
+    pub overload: u64,
+    /// The window's latency, in thousandths of the baseline. 1000 is normal. It only counts under
+    /// `pressure`.
+    pub latency: u64,
+    /// Overloads and requests refused at the limit, in thousandths of the window's results and those
+    /// refusals.
+    pub pressure: u64,
+}
+
+/// When the mode changes. Either signal at its `enter` level makes the mode worse, at once. Both must be
+/// below their `leave` levels for it to get better.
+///
+/// Every `leave` level must be below its `enter` level, and those of Degraded below those of Shedding, though
+/// the `leave` levels may be equal, and so may both `enter` levels of pressure. None may be above 1000 for
+/// overload and pressure, or 1000000 for latency.
+@derive(Eq, Show)
+pub struct ModeConfig {
+    /// The pressure tells an overload from a burst in a busy but healthy service.
+    pub enter_degraded: Threshold = Threshold { overload: 50, latency: 2000, pressure: 300 },
+    /// At least 1 for overload and pressure, and 1100 for latency, or a healthy service might never get there.
+    pub leave_degraded: Threshold = Threshold { overload: 10, latency: 1500, pressure: 10 },
+    pub enter_shedding: Threshold = Threshold { overload: 300, latency: 4000, pressure: 300 },
+    pub leave_shedding: Threshold = Threshold { overload: 100, latency: 2500, pressure: 100 },
+    /// A mode lasts at least this long before it gets better, but for the next setting. At most one hour.
+    ///
+    /// While the backend is in trouble, each time Shedding ends lets in work that critical requests then wait
+    /// behind. So a shorter time recovers sooner, but protects them less.
+    pub min_dwell_ns: u64 = 5_000_000_000,
+    /// Degraded lasts at least this long when it follows Shedding, on the way back to Normal. At most one hour.
+    pub recovery_dwell_ns: u64 = 2_000_000_000,
+    /// How much work that isn't critical may be in flight in Shedding, or the least when
+    /// `gradual_shedding` is on. At least 1, since it may be the only way to notice that the backend is
+    /// healthy again.
+    pub probe_slots: u64 = 2,
+    /// Whether Shedding lets in more work that isn't critical while the signals are good, and less while
+    /// they are bad.
+    ///
+    /// Off protects critical work best. On answers more requests in all, most of all when the limit is far
+    /// too high, but costs critical work some answers when the backend loses capacity. RESULTS-split.md has
+    /// the numbers, from a simulation.
+    pub gradual_shedding: bool = false,
+}
+
+/// Settings for one [[Limiter]].
+@derive(Eq, Show)
+pub struct Config {
+    /// Tells this limiter's permits from another's. Give every limiter its own: two that share an id
+    /// can't be told apart.
+    pub id: u64,
+    pub algorithm: Algorithm,
+    pub initial_limit: u64,
+    /// At least 4, so that every priority has a slot.
+    pub min_limit: u64,
+    /// At most [[LIMIT_CEILING]].
+    pub max_limit: u64,
+    pub shares: Shares = Shares {},
+    pub window: WindowConfig = WindowConfig {},
+    /// `None` keeps the limiter in Normal.
+    pub modes: Option<ModeConfig> = .Some(ModeConfig {}),
+}
+
+/// Why [[Limiter.new]] refused a [[Config]].
+@derive(Copy, Eq, Show)
+pub enum ConfigError {
+    /// `min_limit` is below 4, or `max_limit` is above [[LIMIT_CEILING]].
+    LimitRange,
+    /// The limits don't satisfy `min_limit <= initial_limit <= max_limit`.
+    LimitOrder,
+    /// The shares add up to more than 1000.
+    SharesTooLarge,
+    /// A setting in [[WindowConfig]] is out of range.
+    Window,
+    /// A setting of the algorithm is out of range.
+    Algorithm,
+    /// A setting in [[ModeConfig]] is out of range, or its levels are in the wrong order.
+    Modes,
+}
+
+priv fn check_config(c: Config) fails { ConfigError } {
+    if c.min_limit < PRIORITY_COUNT || c.max_limit > LIMIT_CEILING { fail .LimitRange }
+    if c.min_limit > c.initial_limit || c.initial_limit > c.max_limit { fail .LimitOrder }
+    // Subtract as we go: a sum of arbitrary shares could overflow.
+    let left: u64 = 1000
+    for rank in 0..PRIORITY_COUNT {
+        let share = c.shares.of(Priority.from_rank(rank) ?? .Low)
+        if share > left { fail .SharesTooLarge }
+        left -= share
+    }
+    let w = c.window
+    if w.window_ns == 0 || w.window_max_ns < w.window_ns || w.min_samples == 0 { fail .Window }
+    if !within(w.baseline_windows, 1, 1_000_000) { fail .Window }
+    let ok = match c.algorithm {
+        .Fixed => true
+        .Aimd(a) => overload_ok(a.overload)
+        .Gradient(g) => overload_ok(g.overload)
+            && within(g.tolerance, 1000, 10_000)
+            && within(g.smoothing, 1, 1000)
+            && within(g.headroom, 1, 1000)
+            && within(g.test_every, 1, 1_000_000)
+            && within(g.test_keep, 1, 999)
+            && g.tolerance * g.test_keep < 1_000_000
+            && 1000 - left <= g.test_keep
+    }
+    if !ok { fail .Algorithm }
+    if c.modes is .Some(m) && !modes_ok(m) { fail .Modes }
+}
+
+priv fn modes_ok(m: ModeConfig) -> bool {
+    m.leave_degraded.overload >= 1
+        && m.leave_degraded.pressure >= 1
+        && m.leave_degraded.latency >= 1100
+        && is_below(m.leave_degraded, m.enter_degraded)
+        && is_below(m.leave_shedding, m.enter_shedding)
+        && m.enter_degraded.overload < m.enter_shedding.overload
+        && m.enter_degraded.latency < m.enter_shedding.latency
+        && m.enter_degraded.pressure <= m.enter_shedding.pressure
+        && m.leave_degraded.overload <= m.leave_shedding.overload
+        && m.leave_degraded.latency <= m.leave_shedding.latency
+        && m.leave_degraded.pressure <= m.leave_shedding.pressure
+        && m.enter_shedding.overload <= 1000
+        && m.enter_shedding.pressure <= 1000
+        && m.enter_shedding.latency <= 1_000_000
+        && m.min_dwell_ns <= LATENCY_CEILING
+        && m.recovery_dwell_ns <= LATENCY_CEILING
+        && within(m.probe_slots, 1, LIMIT_CEILING)
+}
+
+priv fn is_below(a: Threshold, b: Threshold) -> bool {
+    a.overload < b.overload && a.latency < b.latency && a.pressure < b.pressure
+}
+
+priv fn within(x: u64, low: u64, high: u64) -> bool { low <= x && x <= high }
+
+priv fn overload_ok(c: OverloadConfig) -> bool { within(c.threshold, 1, 1000) && within(c.keep, 1, 999) }

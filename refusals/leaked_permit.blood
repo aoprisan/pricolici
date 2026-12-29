@@ -1,0 +1,9 @@
+// expect: linear_not_consumed
+namespace app
+
+pub fn handle(mut limiter: pricolici.Limiter, now_ns: u64) {
+    match move limiter.acquire(now_ns, .Normal) {
+        .Granted(permit) => {}
+        .Shed(_) => {}
+    }
+}

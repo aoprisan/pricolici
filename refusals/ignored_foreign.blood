@@ -1,0 +1,6 @@
+// expect: linear_not_consumed
+namespace app
+
+pub fn handle(mut limiter: pricolici.Limiter, move permit: pricolici.Permit) {
+    let _ = limiter.release(move permit, 0, .Success)
+}

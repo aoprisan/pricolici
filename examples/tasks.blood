@@ -1,0 +1,40 @@
+/// One limiter for many tasks. `Gate.run` gives the permit back however the work ends.
+namespace app
+
+@derive(Eq, Show)
+struct Down {}
+
+/// Stands for a call to a backend that is sometimes down.
+priv fn fetch(id: u64) -> str needs { std.sys.Clock } fails { Down } {
+    std.sys.Clock.sleep(std.time.millis(5))
+    if id % 4 == 3 { fail Down {} }
+    "page $id"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let config = pricolici.Config {
+            id: 1, algorithm: .Gradient(pricolici.GradientConfig {}),
+            initial_limit: 24, min_limit: 4, max_limit: 200,
+        }
+        let gate = pricolici_tasks.Gate.new(config) catch {
+            _ => { std.sys.Stdio.eprintln("bad config"); return 1 }
+        }
+        std.tasks.for_n_unordered(8, 8) { id =>
+            // `fetch` can fail, so the work's value is a `Result`.
+            let answer = gate.run(.Normal, { r: Result<str, Down> =>
+                if r.is_ok() { .Success } else { .Overload }
+            }) {
+                try fetch(id)
+            }
+            match answer {
+                .Ok(.Ok(page)) => std.sys.Stdio.eprintln("got $page")
+                .Ok(.Err(_)) => std.sys.Stdio.eprintln("$id: the backend is down")
+                .Err(reason) => std.sys.Stdio.eprintln("$id: refused, and fetch never ran: $reason")
+            }
+        }
+        let still_out = pricolici_tasks.Gate.close(move gate) ?? 0
+        std.sys.Stdio.eprintln("permits still out: $still_out")
+        0
+    }
+}

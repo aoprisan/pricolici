@@ -1,0 +1,149 @@
+/// `real serve` runs a server and prints its port. `real drive` sends it traffic and prints counts, and
+/// `real sim` prints those of the simulator for the same traffic. `real report` turns both into Markdown, and
+/// `real recovery` compares two versions.
+namespace real
+
+priv const USAGE: str =
+    "real serve ENTRY S MS | drive PORT ENTRY S MS LOAD SEED | sim ENTRY S MS LOAD SEED | report|recovery"
+
+/// The two algorithms, each with and without modes.
+pub fn entries() -> Vec<demo.Entry> {
+    [
+        demo.FIXED, demo.Entry { modes: false, ..demo.FIXED },
+        demo.GRADIENT, demo.Entry { modes: false, ..demo.GRADIENT },
+    ]
+}
+
+priv fn number(s: str) -> Option<u64> {
+    let n: Option<u64> = try std.num.parse_u64(s)
+    n
+}
+
+priv fn scenario_of(s: str) -> Option<demo.Scenario> {
+    if s == "slower" { .Some(.Slower) } else if s == "fewer" { .Some(.Fewer) } else { .None }
+}
+
+/// The scenario's three parts, each `part_ns` long instead of the simulator's 40 s.
+pub fn parts_of(s: demo.Scenario, part_ns: u64) -> Vec<demo.Part> {
+    let parts: Vec<demo.Part> = []
+    for p in s.parts() { parts.push(demo.Part { length_ns: part_ns, ..p }) }
+    parts
+}
+
+pub fn traffic_of(load: u64, seed: u64, part_ns: u64) -> Vec<demo.Arrival> {
+    let mixed = std.u64.wrapping_add(std.u64.wrapping_mul(seed, 1_000_003), load)
+    demo.arrivals(mixed, load, 3 * part_ns)
+}
+
+/// What the simulator says about the same traffic.
+pub fn simulated(e: demo.Entry, s: demo.Scenario, traffic: [demo.Arrival], part_ns: u64) -> Vec<Seen> fails {
+    pricolici.ConfigError
+} {
+    let seen: Vec<Seen> = []
+    for slice in demo.simulate(config_of(e), traffic, parts_of(s, part_ns), demo.QUEUE, part_ns)? {
+        // The simulator doesn't count rejections by priority, and only the report's totals use these.
+        seen.push(Seen { offered: slice.offered, good: slice.good, refused: slice.shed })
+    }
+    seen
+}
+
+/// One line for each part and priority: `KIND SETTING ENTRY SEED PART RANK OFFERED GOOD REFUSED`.
+priv fn lines(kind: str, setting: str, entry: u64, seed: u64, parts: [Seen]) -> str {
+    let out = ""
+    for p in 0..parts.len() {
+        for r in 0..4 {
+            let s = parts[p]
+            out.push("$kind $setting $entry $seed $p $r ${s.offered[r]} ${s.good[r]} ${s.refused[r]}\n")
+        }
+    }
+    out
+}
+
+priv fn serve_command(a: [str]) -> u8 needs {
+    std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio
+} {
+    let entry = number(a[1]) ?? { return usage() }
+    let scenario = scenario_of(a[2]) ?? { return usage() }
+    let part_ms = number(a[3]) ?? { return usage() }
+    if entry >= 4 || part_ms == 0 || part_ms > 600_000 { return usage() }
+    let ready: std.sync.Channel<u16> = std.sync.Channel.new(1)
+    let good = scope {
+        let server = fork {
+            let ran = try serve(config_of(entries()[entry]), parts_of(scenario, part_ms * demo.MS), ready)
+            ready.close()
+            ran
+        }
+        let port: Option<u16> = try ready.recv()
+        if port is .Some(p) { let _ = print("$p\n") }
+        match move std.tasks.Task.join_ok(move server) {
+            .Ok(_) => true
+            .Err(e) => { std.sys.Stdio.eprintln("error: ${e.why}"); false }
+        }
+    }
+    std.sync.Channel.release(move ready)
+    if good { 0 } else { 1 }
+}
+
+priv fn drive_command(a: [str]) -> u8 needs {
+    std.tasks.Tasks, std.sys.Net, std.sys.Clock, std.sys.Stdio
+} {
+    let port = number(a[1]) ?? { return usage() }
+    let entry = number(a[2]) ?? { return usage() }
+    let part_ms = number(a[4]) ?? { return usage() }
+    let load = number(a[5]) ?? { return usage() }
+    let seed = number(a[6]) ?? { return usage() }
+    if port > 65_535 || part_ms == 0 || part_ms > 600_000 || load == 0 || load > 100_000 { return usage() }
+    let part_ns = part_ms * demo.MS
+    let traffic = traffic_of(load, seed, part_ns)
+    let run = drive(port.to_u16(), traffic, part_ns, CALLERS) catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("error: ${kind.message()}"); return 1 }
+    }
+    let _ = call(port.to_u16(), "/stop") catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("error: ${kind.message()}"); return 1 }
+    }
+    let text = lines("real", a[3], entry, seed, run.parts)
+    text.push("check ${a[3]} $entry $seed ${run.behind} ${run.broken} ${traffic.len()} 0 0\n")
+    print(text)
+}
+
+priv fn sim_command(a: [str]) -> u8 needs { std.sys.Stdio } {
+    let entry = number(a[1]) ?? { return usage() }
+    let scenario = scenario_of(a[2]) ?? { return usage() }
+    let part_ms = number(a[3]) ?? { return usage() }
+    let load = number(a[4]) ?? { return usage() }
+    let seed = number(a[5]) ?? { return usage() }
+    if entry >= 4 || part_ms == 0 || part_ms > 600_000 || load == 0 || load > 100_000 { return usage() }
+    let part_ns = part_ms * demo.MS
+    let seen = simulated(entries()[entry], scenario, traffic_of(load, seed, part_ns), part_ns) catch {
+        _ => { std.sys.Stdio.eprintln("error: bad limiter config"); return 1 }
+    }
+    print(lines("sim", a[2], entry, seed, seen))
+}
+
+priv fn print(text: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => return 1 }
+    0
+}
+
+priv fn usage() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(USAGE)
+    2
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let a = std.os.args()
+        if a.len() == 4 && a[0] == "serve" { return serve_command(a) }
+        if a.len() == 7 && a[0] == "drive" { return drive_command(a) }
+        if a.len() == 6 && a[0] == "sim" { return sim_command(a) }
+        if (a.len() == 1 && a[0] == "report") || (a.len() == 2 && a[0] == "recovery") {
+            let input = std.sys.Stdio.read_all_bytes(16_000_000) catch { std.sys.IoError { .. } => return 1 }
+            let text = std.bytes.Bytes.into_str_lossy(move input)
+            match (if a.len() == 1 { report(text) } else { recovery(text, number(a[1]) ?? 0) }) {
+                .Some(text) => return print(text)
+                .None => { std.sys.Stdio.eprintln("error: the counts are malformed or incomplete"); return 1 }
+            }
+        }
+        usage()
+    }
+}

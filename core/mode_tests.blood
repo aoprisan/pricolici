@@ -1,0 +1,586 @@
+/// Mode changes: the table, the thresholds, and getting out of Shedding.
+namespace pricolici
+
+priv fn sees(overload: u64, latency: u64) -> Signals {
+    Signals { overload, pressure: 1000, latency: .Some(latency), may_worsen: true, may_improve: true }
+}
+
+test "the transition table, row by row" {
+    let c = ModeConfig {}
+    let shed = sees(300, 1000)
+    let degrade = sees(299, 1000)
+    let between = sees(20, 1000)
+    let fine = sees(0, 1000)
+    for dwelt in [false, true] {
+        assert next_mode(.Normal, dwelt, true, shed, c) == .Shedding
+        assert next_mode(.Normal, dwelt, true, degrade, c) == .Degraded
+        assert next_mode(.Normal, dwelt, true, between, c) == .Normal
+        assert next_mode(.Normal, dwelt, true, fine, c) == .Normal
+        assert next_mode(.Degraded, dwelt, true, shed, c) == .Shedding
+        assert next_mode(.Degraded, dwelt, true, degrade, c) == .Degraded
+        assert next_mode(.Degraded, dwelt, true, between, c) == .Degraded
+        assert next_mode(.Shedding, dwelt, true, shed, c) == .Shedding
+        assert next_mode(.Shedding, dwelt, true, degrade, c) == .Shedding
+    }
+    assert next_mode(.Degraded, true, true, fine, c) == .Normal
+    assert next_mode(.Degraded, false, true, fine, c) == .Degraded
+    // One step at a time, though the signal would allow Normal.
+    assert next_mode(.Shedding, true, true, fine, c) == .Degraded
+    assert next_mode(.Shedding, false, true, fine, c) == .Shedding
+}
+
+test "each threshold is exact, for both signals" {
+    let c = ModeConfig {}
+    assert next_mode(.Normal, true, true, sees(49, 1999), c) == .Normal
+    assert next_mode(.Normal, true, true, sees(50, 1000), c) == .Degraded
+    assert next_mode(.Normal, true, true, sees(0, 2000), c) == .Degraded
+    assert next_mode(.Normal, true, true, sees(0, 3999), c) == .Degraded
+    assert next_mode(.Normal, true, true, sees(0, 4000), c) == .Shedding
+    assert next_mode(.Degraded, true, true, sees(9, 1499), c) == .Normal
+    assert next_mode(.Degraded, true, true, sees(10, 1000), c) == .Degraded
+    assert next_mode(.Degraded, true, true, sees(0, 1500), c) == .Degraded
+    assert next_mode(.Shedding, true, true, sees(99, 2499), c) == .Degraded
+    assert next_mode(.Shedding, true, true, sees(100, 1000), c) == .Shedding
+    assert next_mode(.Shedding, true, true, sees(0, 2500), c) == .Shedding
+}
+
+/// Very slow, but nothing fails outright.
+priv fn slow(pressure: u64) -> Signals { Signals { pressure, ..sees(0, 9000) } }
+
+test "latency counts only while requests fail or are refused" {
+    let c = ModeConfig {}
+    assert next_mode(.Normal, true, true, slow(299), c) == .Normal
+    assert next_mode(.Normal, true, true, slow(300), c) == .Shedding
+    assert next_mode(.Normal, true, true, Signals { latency: .Some(2000), ..slow(300) }, c) == .Degraded
+    assert next_mode(.Degraded, true, true, slow(299), c) == .Degraded
+    // Overloads need no pressure.
+    assert next_mode(.Normal, true, true, Signals { pressure: 50, ..sees(50, 1000) }, c) == .Degraded
+    // The level is the caller's choice.
+    let eager = ModeConfig { enter_degraded: Threshold { overload: 50, latency: 2000, pressure: 50 } }
+    assert next_mode(.Normal, true, true, slow(49), eager) == .Normal
+    assert next_mode(.Normal, true, true, slow(50), eager) == .Degraded
+    // Leaving needs less pressure than entering.
+    assert next_mode(.Degraded, true, true, slow(10), c) == .Degraded
+    assert next_mode(.Degraded, true, true, slow(9), c) == .Normal
+    assert next_mode(.Shedding, true, true, slow(100), c) == .Shedding
+    assert next_mode(.Shedding, true, true, slow(99), c) == .Degraded
+}
+
+/// Asks for more than the limit, and answers what got in after `wait_ns`. Returns the time.
+priv fn flood(mut l: Limiter, now_ns: u64, asks: u64, wait_ns: u64) -> u64 {
+    let held = take(mut l, now_ns, asks)
+    finish(mut l, move held, now_ns + wait_ns, .Success)
+    tick(mut l, now_ns + wait_ns + 1)
+    now_ns + wait_ns + 1
+}
+
+test "a burst in a busy service leaves the mode alone, and turning away much of the work doesn't" {
+    let l = Limiter.new(modal(.Fixed))?
+    let now: u64 = 0
+    for _ in 0..20 { now = flood(mut l, now, 40, MS) }
+    for _ in 0..5 { now = flood(mut l, now, 44, 20 * MS) }
+    assert l.mode() == .Normal
+    now = flood(mut l, now, 200, 20 * MS)
+    assert l.mode() != .Normal
+    close_early(move l)
+}
+
+test "pressure is what failed or was refused" {
+    assert pressure_of(Window { results: 90, overloads: 5 }, 10) == 150
+    assert pressure_of(Window {}, 0) == 0
+    assert pressure_of(Window { results: std.u64.MAX, overloads: 1 }, std.u64.MAX) == 1000
+}
+
+test "only refusals at the limit count as pressure" {
+    let l = Limiter.new(modal(.Fixed))?
+    let held = Vec.new_linear<Permit>()
+    assert fill(mut l, mut held, .Normal) == .ShareExhausted
+    assert l.refused == 1
+    assert l.window.shed
+    // The same request, refused by the mode instead.
+    l.mode = .Shedding
+    l.room = 0
+    l.window.shed = false
+    assert fill(mut l, mut held, .Normal) == .ModeShedding
+    assert l.refused == 1
+    assert !l.window.shed
+    // The count starts again with each window.
+    finish(mut l, move held, MS, .Success)
+    assert l.refused == 1
+    tick(mut l, 10_000 * MS)
+    assert l.refused == 0
+    close_early(move l)
+}
+
+test "refusals by a drain test keep the limiter busy, but aren't pressure" {
+    let l = Limiter.new(testing_config())?
+    let now = start_test(mut l)
+    let before = l.refused
+    l.window.shed = false
+    let held = Vec.new_linear<Permit>()
+    assert fill(mut l, mut held, .Normal) == .Testing
+    assert l.refused == before
+    assert l.window.shed
+    finish(mut l, move held, now + MS, .Ignored)
+    close_early(move l)
+}
+
+test "a slow service that answers everyone stays in Normal" {
+    let l = Limiter.new(modal(.Fixed))?
+    let now: u64 = 0
+    for _ in 0..100 { now = burst(mut l, now, 30, MS, .Success) }
+    for _ in 0..100 { now = burst(mut l, now, 30, 20 * MS, .Success) }
+    assert l.mode() == .Normal
+    assert l.snapshot().sheds_of(.LimitReached, .Low) == 0
+    close_early(move l)
+}
+
+test "in gradual Shedding the room halves at once and comes back bit by bit" {
+    let c = ModeConfig { gradual_shedding: true }
+    let bad = sees(100, 1000)
+    let good = sees(99, 1000)
+    assert next_room(40, 100, bad, c) == 20
+    assert next_room(3, 100, bad, c) == 2
+    assert next_room(2, 100, bad, c) == 2
+    assert next_room(20, 100, good, c) == 25
+    assert next_room(98, 100, good, c) == 100
+    assert next_room(2, 4, good, c) == 3
+    // The limit has come down since.
+    assert next_room(90, 50, good, c) == 50
+    assert next_room(20, 100, Signals { may_improve: false, ..good }, c) == 20
+    // Shedding doesn't end before the room is back, however long it has lasted.
+    assert next_mode(.Shedding, true, false, sees(0, 1000), c) == .Shedding
+}
+
+test "unless it is gradual, Shedding leaves room only for probes, and ends after the dwell" {
+    let c = ModeConfig {}
+    assert !c.gradual_shedding
+    assert first_room(100, c) == 2
+    for s in [sees(100, 1000), sees(0, 1000)] { assert next_room(40, 100, s, c) == 2 }
+
+    let l = Limiter.new(modal(.Fixed))?
+    let now = mixed(mut l, 0, 40, 40)
+    assert l.mode() == .Shedding
+    assert l.room == 2
+    for _ in 0..3 { now = mixed(mut l, now, 20, 0) }
+    assert l.room == 2
+    assert l.mode() == .Shedding
+    l.mode_ns = 100 * MS
+    now = mixed(mut l, now, 20, 0)
+    assert l.mode() == .Degraded
+    close_early(move l)
+}
+
+test "gradual Shedding starts at half the limit, and ends once the room is back" {
+    assert first_room(100, ModeConfig { gradual_shedding: true }) == 50
+    assert first_room(4, ModeConfig { gradual_shedding: true, probe_slots: 3 }) == 3
+    let l = Limiter.new(gradual(.Fixed))?
+    let now = mixed(mut l, 0, 40, 40)
+    assert l.mode() == .Shedding
+    assert l.room == 20
+    now = mixed(mut l, now, 40, 40)
+    assert l.room == 10
+    let windows: u64 = 0
+    l.mode_ns = 100 * MS
+    while l.mode() == .Shedding && windows < 100 {
+        now = mixed(mut l, now, 20, 0)
+        windows += 1
+    }
+    // 10 to 40 in steps of 2.
+    assert windows == 15
+    close_early(move l)
+}
+
+test "critical work keeps its reserved slots however wide the room" {
+    let l = Limiter.new(modal(.Fixed))?
+    l.mode = .Shedding
+    l.room = 40
+    let held = Vec.new_linear<Permit>()
+    assert fill(mut l, mut held, .Normal) == .ModeShedding
+    assert held.len() == 40 - floor_of(40, Shares {}, .Critical)
+    assert fill(mut l, mut held, .Critical) == .LimitReached
+    assert held.len() == 40
+    finish(mut l, move held, MS, .Ignored)
+    close_early(move l)
+}
+
+test "weak evidence can't change the mode" {
+    let c = ModeConfig {}
+    let thin = Signals { may_worsen: false, ..sees(1000, 9000) }
+    let testing = Signals { may_improve: false, latency: .None, ..sees(0, 1000) }
+    for mode in [Mode.Normal, Mode.Degraded, Mode.Shedding] {
+        assert next_mode(mode, true, true, thin, c) == mode
+        assert next_mode(mode, true, true, testing, c) == mode
+    }
+}
+
+test "a limiter doesn't get better on the evidence of a drain test" {
+    let l = Limiter.new(modal(.Gradient(GradientConfig {})))?
+    let now = mixed(mut l, 0, 20, 0)
+    l.mode = .Degraded
+    l.mode_ns = std.u64.MAX
+    l.drain = Drain { phase: .Timing, wanted: 1000 }
+    now = mixed(mut l, now, 20, 0)
+    assert l.drain.phase == .Timing
+    assert l.mode() == .Degraded
+    l.drain = Drain {}
+    let _ = mixed(mut l, now, 20, 0)
+    assert l.mode() == .Normal
+    close_early(move l)
+}
+
+priv fn severity(m: Mode) -> u64 {
+    match m {
+        .Normal => 0
+        .Degraded => 1
+        .Shedding => 2
+    }
+}
+
+priv fn mode_at(t: u64) -> Mode {
+    match t {
+        0 => .Normal
+        1 => .Degraded
+        _ => .Shedding
+    }
+}
+
+/// Mode settings that pass the check, often with levels that touch.
+priv fn any_modes(mut t: std.Tape) -> ModeConfig {
+    let overload = any_levels(mut t, 1, 1000)
+    let pressure = any_levels(mut t, 1, 1000)
+    let latency = any_levels(mut t, 1100, if t.bool() { 1110 } else { 1_000_000 })
+    ModeConfig {
+        leave_degraded: Threshold { overload: overload[0], latency: latency[0], pressure: pressure[0] },
+        leave_shedding: Threshold { overload: overload[1], latency: latency[1], pressure: pressure[1] },
+        enter_degraded: Threshold { overload: overload[2], latency: latency[2], pressure: pressure[2] },
+        enter_shedding: Threshold { overload: overload[3], latency: latency[3], pressure: pressure[3] },
+        min_dwell_ns: if t.bool() { t.uint_span(0, 100) } else { t.uint_span(0, LATENCY_CEILING) },
+        recovery_dwell_ns: if t.bool() { t.uint_span(0, 100) } else { t.uint_span(0, LATENCY_CEILING) },
+        probe_slots: t.uint_span(1, 3),
+        gradual_shedding: t.bool(),
+    }
+}
+
+/// Levels for leaving Degraded, leaving Shedding, entering Degraded and entering Shedding.
+priv fn any_levels(mut t: std.Tape, low: u64, high: u64) -> [u64; 4] {
+    let enter_shedding = t.uint_span(low + 2, high)
+    let enter_degraded = t.uint_span(low + 1, enter_shedding - 1)
+    let leave_shedding = t.uint_span(low, enter_shedding - 1)
+    let leave_degraded = t.uint_span(low, std.num.min(leave_shedding, enter_degraded - 1))
+    [leave_degraded, leave_shedding, enter_degraded, enter_shedding]
+}
+
+/// A signal exactly on some threshold, or one below it.
+priv fn on_the_edge(mut t: std.Tape, c: ModeConfig) -> Signals {
+    let level = match t.pick(4) {
+        0 => c.enter_degraded
+        1 => c.leave_degraded
+        2 => c.enter_shedding
+        _ => c.leave_shedding
+    }
+    if t.bool() { sees(level.overload - t.pick(2), 1000) } else { sees(0, level.latency - t.pick(2)) }
+}
+
+test "a steady signal on a threshold never makes the mode turn back" {
+    verify.property(seed: 21, trials: 3000) { mut t =>
+        let c = any_modes(mut t)
+        let s = on_the_edge(mut t, c)
+        let mode = mode_at(t.pick(3))
+        let rose = false
+        let fell = false
+        for _ in 0..20 {
+            let next = next_mode(mode, true, true, s, c)
+            rose = rose || severity(next) > severity(mode)
+            fell = fell || severity(next) < severity(mode)
+            mode = next
+        }
+        !(rose && fell) && next_mode(mode, true, true, s, c) == mode
+    }
+}
+
+/// A Fixed limiter of 40 with windows of 1 ms and a dwell of 100 ms.
+priv fn gradual(algorithm: Algorithm) -> Config {
+    let modes = ModeConfig { min_dwell_ns: 100 * MS, recovery_dwell_ns: 100 * MS, gradual_shedding: true }
+    Config { modes: .Some(move modes), ..modal(algorithm) }
+}
+
+priv fn modal(algorithm: Algorithm) -> Config {
+    Config {
+        id: 1, algorithm, initial_limit: 40, min_limit: 4, max_limit: 1000,
+        window: WindowConfig { window_ns: 1, window_max_ns: 1, min_samples: 10 },
+        modes: .Some(ModeConfig { min_dwell_ns: 100 * MS, recovery_dwell_ns: 100 * MS }),
+    }
+}
+
+/// One window of `n` results at 1 ms each, of which `bad` are overloads. Returns the time.
+priv fn mixed(mut l: Limiter, now_ns: u64, n: u64, bad: u64) -> u64 {
+    let held = take(mut l, now_ns, n)
+    let first = Vec.new_linear<Permit>()
+    for _ in 0..bad { if (try held.pop_linear()) is .Ok(p) { first.push_linear(move p) } }
+    finish(mut l, move first, now_ns + MS, .Overload)
+    finish(mut l, move held, now_ns + MS, .Success)
+    tick(mut l, now_ns + MS + 1)
+    now_ns + MS + 1
+}
+
+test "load hovering around a threshold enters Degraded once and stays there" {
+    let l = Limiter.new(modal(.Fixed))?
+    let now: u64 = 0
+    let changes: u64 = 0
+    let mode = l.mode()
+    // 2 of 40 is exactly 5%, which enters Degraded, and 1 of 40 is 2.5%, which doesn't. Both are too
+    // much to leave.
+    for i in 0..1000 {
+        now = mixed(mut l, now, 40, 1 + i % 2)
+        if l.mode() != mode { changes += 1 }
+        mode = l.mode()
+    }
+    assert mode == .Degraded
+    assert changes == 1
+    close_early(move l)
+}
+
+test "however the signal jumps, the mode improves at most once a dwell" {
+    let l = Limiter.new(modal(.Fixed))?
+    let now: u64 = 0
+    let better: u64 = 0
+    let mode = l.mode()
+    for i in 0..1000 {
+        now = mixed(mut l, now, 40, if i % 40 == 0 { 40 } else { 0 })
+        if severity(l.mode()) < severity(mode) { better += 1 }
+        mode = l.mode()
+    }
+    assert better <= now / (100 * MS)
+    assert better >= 5
+    close_early(move l)
+}
+
+/// Feeds the limiter good windows until it leaves the mode it is in. Returns when, and how long that took.
+priv fn leave_mode(mut l: Limiter, from_ns: u64) -> (u64, u64) {
+    let mode = l.mode()
+    let now = from_ns
+    while l.mode() == mode { now = mixed(mut l, now, 20, 0) }
+    (now, now - from_ns)
+}
+
+test "Degraded lasts its own time after Shedding, and the usual time otherwise" {
+    for (usual, recovery) in [(100u64, 20u64), (20, 100)] {
+        let modes = ModeConfig { min_dwell_ns: usual * MS, recovery_dwell_ns: recovery * MS }
+        let l = Limiter.new(Config { modes: .Some(move modes), ..modal(.Fixed) })?
+        let entered = mixed(mut l, 0, 40, 40)
+        assert l.mode() == .Shedding
+        let (left, took) = leave_mode(mut l, entered)
+        assert l.mode() == .Degraded
+        assert took >= usual * MS && took < (usual + 3) * MS
+        let (normal, took) = leave_mode(mut l, left)
+        assert l.mode() == .Normal
+        assert took >= recovery * MS && took < (recovery + 3) * MS
+        // Now from Normal, so nothing is being recovered from.
+        let entered = mixed(mut l, normal, 40, 4)
+        assert l.mode() == .Degraded
+        let (_, took) = leave_mode(mut l, entered)
+        assert l.mode() == .Normal
+        assert took >= usual * MS && took < (usual + 3) * MS
+        close_early(move l)
+    }
+}
+
+test "one timeout on an idle service changes nothing" {
+    let l = Limiter.new(modal(.Fixed))?
+    let now = mixed(mut l, 0, 1, 1)
+    assert l.mode() == .Normal
+    // The same share of a full window does.
+    let _ = mixed(mut l, now, 40, 40)
+    assert l.mode() == .Shedding
+    close_early(move l)
+}
+
+test "at its narrowest, Shedding admits critical work up to the limit, and two others" {
+    let l = Limiter.new(modal(.Fixed))?
+    let now: u64 = 0
+    for _ in 0..8 { now = mixed(mut l, now, 40, 40) }
+    assert l.mode() == .Shedding
+    assert l.snapshot().mode == .Shedding
+    let before = l.snapshot().sheds_of(.ModeShedding, .Normal)
+    let held = Vec.new_linear<Permit>()
+    for p in [Priority.Low, Priority.High, Priority.Normal] {
+        match move l.acquire(now, p) {
+            .Granted(permit) => held.push_linear(move permit)
+            .Shed(_) => {}
+        }
+    }
+    assert held.len() == 2
+    assert l.snapshot().sheds_of(.ModeShedding, .Normal) == before + 1
+    loop {
+        match move l.acquire(now, .Critical) {
+            .Granted(permit) => held.push_linear(move permit)
+            .Shed(reason) => {
+                assert reason == .LimitReached
+                break
+            }
+        }
+    }
+    assert held.len() == 40
+    // At the limit there are no exceptions for probes.
+    match move l.acquire(now, .Low) {
+        .Granted(permit) => held.push_linear(move permit)
+        .Shed(reason) => { assert reason == .LimitReached }
+    }
+    assert held.len() == 40
+    finish(mut l, move held, now + MS, .Ignored)
+    close_early(move l)
+}
+
+test "Degraded leaves Low its floor and nothing more" {
+    let l = Limiter.new(modal(.Fixed))?
+    let now = mixed(mut l, 0, 40, 4)
+    assert l.mode() == .Degraded
+    let floor = floor_of(40, Shares {}, .Low)
+    let low = Vec.new_linear<Permit>()
+    for _ in 0..40 {
+        match move l.acquire(now, .Low) {
+            .Granted(permit) => low.push_linear(move permit)
+            .Shed(reason) => { assert reason == .ShareExhausted }
+        }
+    }
+    assert low.len() == floor
+    finish(mut l, move low, now + MS, .Ignored)
+    close_early(move l)
+}
+
+test "refusals due to the mode don't raise the limit" {
+    let l = Limiter.new(modal(.Aimd(AimdConfig {})))?
+    let now = mixed(mut l, 0, 40, 40)
+    assert l.mode() == .Shedding
+    let before = l.snapshot().limit
+    // A flood of requests that aren't critical, while the room is held at two.
+    l.room = 2
+    for _ in 0..50 {
+        let held = Vec.new_linear<Permit>()
+        for _ in 0..30 {
+            match move l.acquire(now, .Normal) {
+                .Granted(permit) => held.push_linear(move permit)
+                .Shed(_) => {}
+            }
+        }
+        now += MS
+        finish(mut l, move held, now, .Success)
+        now += 1
+        tick(mut l, now)
+        l.room = 2
+    }
+    assert l.mode() == .Shedding
+    assert l.snapshot().limit == before
+    close_early(move l)
+}
+
+test "without a mode config the limiter stays in Normal" {
+    let l = Limiter.new(Config { modes: .None, ..modal(.Fixed) })?
+    let now: u64 = 0
+    for _ in 0..20 { now = mixed(mut l, now, 40, 40) }
+    assert l.mode() == .Normal
+    close_early(move l)
+}
+
+test "Shedding ends after a permanent slowdown, for every algorithm" {
+    for algorithm in [Algorithm.Fixed, Algorithm.Aimd(AimdConfig {}), Algorithm.Gradient(GradientConfig {})] {
+        // Only critical work, only other work, and both.
+        for i in 0..6 {
+            let kind = i % 3
+            let base = if i < 3 { modal(algorithm) } else { gradual(algorithm) }
+            // A limit that can't grow past the demand, so that there is pressure.
+            let l = Limiter.new(Config { max_limit: 40, ..base })?
+            let now: u64 = 0
+            for _ in 0..600 { now = burst(mut l, now, 60, MS, .Success) }
+            let worst: u64 = 0
+            for _ in 0..3000 {
+                let held = Vec.new_linear<Permit>()
+                for i in 0..60 {
+                    let rank = if kind == 0 { 0 } else if kind == 1 { 1 + i % 3 } else { i % 4 }
+                    match move l.acquire(now, Priority.from_rank(rank) ?? .Low) {
+                        .Granted(permit) => held.push_linear(move permit)
+                        .Shed(_) => {}
+                    }
+                }
+                now += 10 * MS
+                finish(mut l, move held, now, .Success)
+                now += 1
+                tick(mut l, now)
+                worst = std.num.max(worst, severity(l.mode()))
+            }
+            assert worst == 2
+            assert l.mode() == .Normal
+            close_early(move l)
+        }
+    }
+}
+
+test "huge counts give the right overload share" {
+    let most = std.u64.MAX
+    assert overload_share(Window { results: most, overloads: most }) == 1000
+    assert overload_share(Window { results: most, overloads: most / 2 }) >= 499
+    assert overload_share(Window { results: 40, overloads: 2 }) == 50
+    assert overload_share(Window {}) == 0
+    assert latency_ratio(LATENCY_CEILING, 0) > 0
+}
+
+test "after anything at all, a healthy backend brings the mode back to Normal" {
+    verify.property(seed: 22, trials: 400) { mut t =>
+        let base = any_config(mut t)
+        // Bounded settings, so that recovery fits in a test. Everything else is arbitrary.
+        let window_ns = t.uint_span(1, MS)
+        let modes = ModeConfig {
+            min_dwell_ns: t.uint_span(0, 100 * MS), recovery_dwell_ns: t.uint_span(0, 100 * MS),
+            ..any_modes(mut t)
+        }
+        let config = Config {
+            window: WindowConfig {
+                window_ns, window_max_ns: t.uint_span(window_ns, 2 * MS), min_samples: t.uint_span(1, 20),
+                baseline_windows: t.uint_span(1, 50), clock_slack_ns: 10,
+            },
+            modes: .Some(modes),
+            ..base
+        }
+        recovers(config, any_calls(mut t), any_priority(mut t))
+    }
+}
+
+/// Runs the calls, returns every permit, and then sends healthy work of one priority, 1 ms each.
+priv fn recovers(config: Config, calls: [Call], p: Priority) -> bool {
+    let l = match move (try Limiter.new(config)) {
+        .Ok(made) => made
+        .Err(_) => return false
+    }
+    let held = Vec.new_linear<Permit>()
+    for call in calls {
+        if call.ask is .Some(priority) {
+            match move l.acquire(call.now_ns, priority) {
+                .Granted(permit) => held.push_linear(move permit)
+                .Shed(_) => {}
+            }
+        } else if (try held.pop_linear()) is .Ok(permit) {
+            match move l.release(move permit, call.now_ns, call.outcome) {
+                .Done => {}
+                .Foreign(stray) => Permit.abandon(move stray)
+            }
+        }
+    }
+    // The clock starts again from zero, wherever it had got to.
+    let now: u64 = 0
+    finish(mut l, move held, now, .Overload)
+    let steps: u64 = 0
+    while steps < 2000 {
+        let one = Vec.new_linear<Permit>()
+        match move l.acquire(now, p) {
+            .Granted(permit) => one.push_linear(move permit)
+            .Shed(_) => {}
+        }
+        now += MS
+        finish(mut l, move one, now, .Success)
+        steps += 1
+    }
+    let ok = l.mode() == .Normal
+    ok = Limiter.close(move l) == 0 && ok
+    ok
+}

@@ -1,0 +1,192 @@
+/// Gradient against a backend with a queue: requests wait their turn for a fixed number of workers, and
+/// service times are random. This checks the algorithm. The Phase 4 demo is what compares it with Fixed.
+namespace pricolici
+
+/// What the backend does for a while.
+@derive(Copy)
+priv struct Spell {
+    ms: u64,
+    workers: u64,
+    /// Service times are uniform from zero to twice this.
+    mean_ns: u64,
+    /// Demand, in thousandths of what the workers can do.
+    load: u64,
+}
+
+/// What a spell looked like over its second half.
+@derive(Copy, Eq, Show)
+priv struct Seen { limit_mean: u64, limit_max: u64, done: u64, possible: u64, latency_ns: u64 }
+
+priv struct Backend {
+    now_ns: u64 = 0,
+    /// When each worker is next free.
+    free_ns: Vec<u64> = [],
+    seed: u64 = 1,
+    asked: u64 = 0,
+}
+
+/// A small deterministic generator (Knuth's MMIX constants), returning 0 to n - 1.
+@overflow(wrap)
+priv fn draw(mut b: Backend, n: u64) -> u64 {
+    b.seed = b.seed * 6_364_136_223_846_793_005 + 1_442_695_040_888_963_407
+    (b.seed >> 24) % n
+}
+
+/// Runs one spell. Every permit still out at the end is returned as `Ignored`.
+priv fn play(mut l: Limiter, mut b: Backend, s: Spell) -> Seen {
+    let held = Vec.new_linear<Permit>()
+    let ends: Vec<u64> = []
+    let begins: Vec<u64> = []
+    b.free_ns = Vec.filled(s.workers, b.now_ns)
+    let gap_ns = s.mean_ns * 1000 / (s.workers * s.load)
+    let half_ns = b.now_ns + s.ms * MS / 2
+    let end_ns = b.now_ns + s.ms * MS
+    let next_ns = b.now_ns
+    let looks: u64 = 0
+    let limits: u64 = 0
+    let seen = Seen { limit_mean: 0, limit_max: 0, done: 0, possible: 0, latency_ns: 0 }
+    while next_ns < end_ns {
+        // The next thing to finish, if it is before the next arrival.
+        let first: u64 = 0
+        for i in 0..ends.len() { if ends[i] < ends[first] { first = i } }
+        if ends.len() > 0 && ends[first] <= next_ns {
+            b.now_ns = ends[first]
+            let latency_ns = b.now_ns - begins[first]
+            let _ = try ends.swap_remove(first)
+            let _ = try begins.swap_remove(first)
+            if (try held.swap_remove(first)) is .Ok(permit) {
+                match move l.release(move permit, b.now_ns, .Success) {
+                    .Done => {}
+                    .Foreign(p) => Permit.abandon(move p)
+                }
+            }
+            if b.now_ns >= half_ns {
+                seen.done += 1
+                seen.latency_ns += latency_ns
+            }
+            continue
+        }
+        b.now_ns = next_ns
+        next_ns += gap_ns / 2 + draw(mut b, gap_ns + 1)
+        b.asked += 1
+        match move l.acquire(b.now_ns, Priority.from_rank(b.asked % PRIORITY_COUNT) ?? .Low) {
+            .Granted(permit) => {
+                let worker: u64 = 0
+                for i in 0..s.workers { if b.free_ns[i] < b.free_ns[worker] { worker = i } }
+                let done_ns = std.num.max(b.now_ns, b.free_ns[worker]) + 1 + draw(mut b, 2 * s.mean_ns)
+                b.free_ns[worker] = done_ns
+                held.push_linear(move permit)
+                ends.push(done_ns)
+                begins.push(b.now_ns)
+            }
+            .Shed(_) => {}
+        }
+        if b.now_ns >= half_ns {
+            let limit = limit_of(l)
+            looks += 1
+            limits += limit
+            seen.limit_max = std.num.max(seen.limit_max, limit)
+        }
+    }
+    finish(mut l, move held, b.now_ns, .Ignored)
+    seen.limit_mean = limits / std.num.max(looks, 1)
+    seen.latency_ns = seen.latency_ns / std.num.max(seen.done, 1)
+    seen.possible = s.ms * MS / 2 * s.workers / s.mean_ns
+    seen
+}
+
+priv fn gradient(limit: u64) -> Config {
+    Config {
+        id: 1, algorithm: .Gradient(GradientConfig {}), initial_limit: limit, min_limit: 4,
+        max_limit: 10_000,
+    }
+}
+
+/// Plays the spells on a fresh limiter and returns what each looked like.
+priv fn play_all(limit: u64, seed: u64, spells: [Spell]) -> Vec<Seen> fails { ConfigError } {
+    let l = Limiter.new(gradient(limit))?
+    let b = Backend { seed }
+    let seen: Vec<Seen> = []
+    for spell in spells { seen.push(play(mut l, mut b, spell)) }
+    close_early(move l)
+    seen
+}
+
+/// Whether every spell kept the workers at least 97% busy, with a limit from 1 to `most` times the
+/// workers on average.
+priv fn fits(spells: [Spell], seen: [Seen], most: u64) -> bool {
+    let ok = spells.len() == seen.len()
+    for i in 0..seen.len() {
+        let s = spells[i]
+        let limit = seen[i].limit_mean
+        ok = ok && seen[i].done * 100 >= seen[i].possible * 97 && within(limit, s.workers, s.workers * most)
+    }
+    ok
+}
+
+test "overloaded for minutes, gradient neither drifts nor wastes workers" {
+    for load in [1500u64, 5000] {
+        for start in [20u64, 1000] {
+            for seed in 1..4 {
+                let spells = [Spell { ms: 600_000, workers: 10, mean_ns: 10 * MS, load }]
+                assert fits(spells, play_all(start, seed, spells)?, 3)
+            }
+        }
+    }
+}
+
+test "gradient settles at other sizes too" {
+    for load in [1500u64, 5000] {
+        let big = [Spell { ms: 120_000, workers: 100, mean_ns: 100 * MS, load }]
+        assert fits(big, play_all(20, 1, big)?, 2)
+        let quick = [Spell { ms: 60_000, workers: 10, mean_ns: MS, load }]
+        assert fits(quick, play_all(20, 1, quick)?, 3)
+    }
+}
+
+test "while overloaded, gradient survives slower service, lost workers, and both undone" {
+    let with_three: u64 = 0
+    for load in [1500u64, 5000] {
+        for seed in 1..6 {
+            let s = Spell { ms: 120_000, workers: 10, mean_ns: 10 * MS, load }
+            let slower = Spell { mean_ns: 30 * MS, ..s }
+            let fewer = Spell { workers: 3, ..s }
+            let spells = [s, slower, s, fewer, s]
+            let seen = play_all(20, seed, spells)?
+            // One run varies a lot, so the average over all ten has the tighter bound.
+            assert fits(spells, seen, 7)
+            with_three += seen[3].limit_mean
+        }
+    }
+    assert with_three <= 10 * 3 * 5
+}
+
+test "below capacity, gradient admits everything" {
+    for seed in 1..4 {
+        let seen = play_all(100, seed, [Spell { ms: 60_000, workers: 10, mean_ns: 10 * MS, load: 800 }])?
+        assert seen[0].done * 1000 >= seen[0].possible * 780
+        assert seen[0].latency_ns < 12 * MS
+    }
+}
+
+test "once trouble has passed, every algorithm is back in Normal" {
+    let fine = Spell { ms: 60_000, workers: 10, mean_ns: 10 * MS, load: 800 }
+    // The same arrivals each time, while the backend gets slower, loses workers, or just isn't enough.
+    let troubles = [
+        Spell { mean_ns: 30 * MS, load: 2400, ..fine },
+        Spell { workers: 3, load: 2667, ..fine },
+        Spell { load: 1500, ..fine },
+    ]
+    for algorithm in [Algorithm.Fixed, Algorithm.Aimd(AimdConfig {}), Algorithm.Gradient(GradientConfig {})] {
+        for limit in [20u64, 200] {
+            let l = Limiter.new(Config { algorithm, max_limit: 1000, ..gradient(limit) })?
+            let b = Backend {}
+            for trouble in troubles {
+                let _ = play(mut l, mut b, trouble)
+                let _ = play(mut l, mut b, fine)
+                assert l.mode() == .Normal
+            }
+            close_early(move l)
+        }
+    }
+}

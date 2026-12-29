@@ -1,0 +1,88 @@
+/// When the limiter changes form. DESIGN.md has the transition table that [[next_mode]] follows.
+namespace pricolici
+
+/// What a closed window says about the backend's health.
+@derive(Copy, Eq, Show)
+priv struct Signals {
+    /// Overloads, in thousandths of the results.
+    overload: u64,
+    /// Overloads and requests refused at the limit, in thousandths of the results and those refusals.
+    pressure: u64,
+    /// Recent latency, in thousandths of the baseline. `None` if the window measured no latency.
+    latency: Option<u64>,
+    /// Whether there is enough evidence to get worse. One timeout on an idle service isn't.
+    may_worsen: bool,
+    /// Whether there is enough evidence to get better. A drain test lowers latency on purpose, so its
+    /// windows aren't.
+    may_improve: bool,
+}
+
+/// `n` in thousandths of `all`. Huge counts are scaled down first, so nothing overflows.
+priv fn share_of(n: u64, all: u64) -> u64 {
+    if all == 0 { return 0 }
+    let scale = all / 1_000_000_000 + 1
+    n / scale * 1000 / (all / scale)
+}
+
+priv fn overload_share(w: Window) -> u64 { share_of(w.overloads, w.results) }
+
+/// The share of requests that failed or were turned away because there was too much work.
+priv fn pressure_of(w: Window, refused: u64) -> u64 {
+    share_of(std.u64.saturating_add(w.overloads, refused), std.u64.saturating_add(w.results, refused))
+}
+
+/// `recent_ns` in thousandths of the baseline, which is in 1/64ths of a nanosecond.
+priv fn latency_ratio(recent_ns: u64, baseline: u64) -> u64 {
+    recent_ns * BASELINE_UNIT * 1000 / std.num.max(baseline, 1)
+}
+
+/// Whether the signals have reached a threshold: by overloads, or by latency under pressure.
+///
+/// High latency alone isn't an overload. If the answers still arrive and nobody is turned away, there is
+/// nothing to protect, and refusing work would only do harm. A burst also refuses a few, so the pressure has to
+/// be well above that.
+priv fn reaches(s: Signals, t: Threshold) -> bool {
+    s.overload >= t.overload || ((s.latency ?? 0) >= t.latency && s.pressure >= t.pressure)
+}
+
+/// In Shedding, how much work that isn't critical may be in flight after this window.
+///
+/// It is always `probe_slots`, unless `gradual_shedding` is on. Then it halves while the signals are bad, down
+/// to `probe_slots`. Otherwise it grows by a twentieth of the limit, up to the limit. DAGOR also cuts quickly
+/// and grows slowly.
+priv fn next_room(room: u64, limit: u64, s: Signals, c: ModeConfig) -> u64 {
+    if !c.gradual_shedding { return c.probe_slots }
+    if reaches(s, c.leave_shedding) { return std.num.max(room / 2, c.probe_slots) }
+    if !s.may_improve { return room }
+    std.num.max(std.num.min(room + std.num.max(limit / 20, 1), limit), c.probe_slots)
+}
+
+/// The room when Shedding begins.
+priv fn first_room(limit: u64, c: ModeConfig) -> u64 {
+    if c.gradual_shedding { std.num.max(limit / 2, c.probe_slots) } else { c.probe_slots }
+}
+
+/// How long the mode lasts before it may get better. `recovering` says whether it followed a worse one.
+///
+/// Only the way back from Shedding is quick. An overload that never ends swings between Normal and Degraded,
+/// and there a short stay in Degraded would only stop protecting critical work more often.
+priv fn dwell_of(recovering: bool, c: ModeConfig) -> u64 {
+    if recovering { c.recovery_dwell_ns } else { c.min_dwell_ns }
+}
+
+/// The mode after a window. `open` says whether Shedding may end: gradual Shedding first gives back all of the
+/// limit. `dwelt` says whether the current mode has lasted as long as [[dwell_of]] asks.
+///
+/// Getting worse is immediate. Getting better takes one step at a time, and waits.
+priv fn next_mode(mode: Mode, dwelt: bool, open: bool, s: Signals, c: ModeConfig) -> Mode {
+    if s.may_worsen {
+        if reaches(s, c.enter_shedding) { return .Shedding }
+        if mode == .Normal && reaches(s, c.enter_degraded) { return .Degraded }
+    }
+    if !dwelt || !s.may_improve { return mode }
+    match mode {
+        .Normal => .Normal
+        .Degraded => if reaches(s, c.leave_degraded) { .Degraded } else { .Normal }
+        .Shedding => if !open || reaches(s, c.leave_shedding) { .Shedding } else { .Degraded }
+    }
+}

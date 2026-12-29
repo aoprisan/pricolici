@@ -1,0 +1,250 @@
+/// The limiter and its permits.
+namespace pricolici
+
+/// The right to do one piece of work. Return it with [[Limiter.release]].
+///
+/// It is linear, so losing one or using it twice doesn't compile.
+pub linear struct Permit {
+    priv limiter: u64,
+    priv priority: Priority,
+    priv started_ns: u64,
+    /// How many cuts there had been when this was granted.
+    priv cuts: u64,
+    /// The test this is timed for, or 0.
+    priv group: u64,
+}
+
+/// The priority this permit was granted at.
+pub fn Permit.priority(p: Permit) -> Priority { p.priority }
+
+/// Gives up on a permit without returning it. Its slot stays taken for the limiter's lifetime.
+///
+/// This is for a permit whose limiter can't be reached. Normal code should never need it.
+pub fn Permit.abandon(move p: Permit) {
+    let Permit { limiter: _, priority: _, started_ns: _, cuts: _, group: _ } = move p
+}
+
+/// The answer to [[Limiter.acquire]].
+pub enum Admit {
+    Granted(Permit),
+    Shed(ShedReason),
+}
+
+/// The answer to [[Limiter.release]].
+pub enum Released {
+    /// The slot is free again.
+    Done,
+    /// The permit belongs to a limiter with another id. Nothing changed; here it is back.
+    Foreign(Permit),
+}
+
+/// Decides how much work may be in flight.
+///
+/// It is linear so that it can't be cloned: a copy would count the same permits twice. End it with
+/// [[Limiter.close]].
+pub linear struct Limiter {
+    priv id: u64,
+    priv algorithm: Algorithm,
+    /// In 1/65536ths. The limit in use is this rounded down.
+    priv limit: u64,
+    priv min_limit: u64,
+    priv max_limit: u64,
+    priv shares: Shares,
+    priv window_config: WindowConfig,
+    priv clock: Clock,
+    priv window: Window,
+    priv latency: Latency,
+    priv cuts: u64,
+    priv drain: Drain,
+    priv modes: Option<ModeConfig>,
+    priv mode: Mode,
+    /// How long the mode has lasted.
+    priv mode_ns: u64,
+    /// Whether the mode before was Shedding.
+    priv recovering: bool,
+    /// Requests refused at the limit in this window. Those that a mode or a drain test refused don't count.
+    priv refused: u64,
+    /// In Shedding, how much work that isn't critical may be in flight.
+    priv room: u64,
+    priv in_flight: [u64; 4],
+    priv sheds: [[u64; 4]; 4],
+}
+
+/// A limiter with nothing in flight.
+pub fn Limiter.new(config: Config) -> Limiter fails { ConfigError } {
+    check_config(config)?
+    Limiter {
+        id: config.id,
+        algorithm: config.algorithm,
+        limit: config.initial_limit * LIMIT_UNIT,
+        min_limit: config.min_limit,
+        max_limit: config.max_limit,
+        shares: config.shares,
+        window_config: config.window,
+        clock: Clock { last_ns: .None },
+        window: Window {},
+        latency: Latency {},
+        cuts: 0,
+        drain: Drain {},
+        modes: config.modes.clone(),
+        mode: .Normal,
+        mode_ns: 0,
+        recovering: false,
+        refused: 0,
+        room: 0,
+        in_flight: [0; 4],
+        sheds: [[0; 4]; 4],
+    }
+}
+
+/// The limit in whole slots.
+priv fn slots_of(l: Limiter) -> u64 { l.limit / LIMIT_UNIT }
+
+/// Lets time pass, and closes the window if it is due.
+priv fn tick(mut l: Limiter, now_ns: u64) {
+    let elapsed_ns = advance(mut l.clock, now_ns, l.window_config.clock_slack_ns)
+    let recent = l.latency.recent_ns ?? 0
+    let measured = step_drain(
+        mut l.drain, elapsed_ns, total(l.in_flight), width_of(l), recent, l.window_config,
+    )
+    if measured is .Some(ns) { learn_from_test(mut l.latency, ns) }
+    pass_time(mut l.window, elapsed_ns)
+    l.mode_ns = std.u64.saturating_add(l.mode_ns, elapsed_ns)
+    if is_due(l.window, l.window_config) { close_window(mut l) }
+}
+
+priv fn close_window(mut l: Limiter) {
+    let w = l.window
+    // During a test and just after it, latency says nothing about the limit. Overloads still count.
+    let resting = l.drain.phase == .Resting
+    let limit = slots_of(l)
+    let busy = resting && is_busy(w, limit)
+    // Under load, Gradient's baseline rises only through tests. Otherwise it would learn its own queue.
+    let may_rise = !busy || !(l.algorithm is .Gradient(_))
+    let recent_ns = if resting {
+        learn(mut l.latency, w, l.window_config.baseline_windows, may_rise)
+    } else {
+        // A test's waits are multiples of recent latency, so one absurd sample mustn't last through it.
+        let _ = note(mut l.latency, w)
+        Option.None<u64>
+    }
+    let step = next_step(l.algorithm, Closed {
+        limit: l.limit,
+        busy,
+        results: w.results,
+        fresh_overloads: w.fresh_overloads,
+        recent_ns,
+        baseline: l.latency.baseline,
+    })
+    match step {
+        .Stay => {}
+        .To(limit) => move_limit(mut l, limit)
+        .Cut(limit) => {
+            move_limit(mut l, limit)
+            l.cuts = std.u64.wrapping_add(l.cuts, 1)
+        }
+    }
+    let first: u64 = 0
+    let mode = if l.modes is .Some(c) {
+        first = first_room(limit, c)
+        let latency = if recent_ns is .Some(ns) {
+            Option.Some(latency_ratio(ns, l.latency.baseline))
+        } else {
+            Option.None<u64>
+        }
+        let signals = Signals {
+            overload: overload_share(w),
+            pressure: pressure_of(w, l.refused),
+            latency,
+            may_worsen: w.results >= l.window_config.min_samples || is_busy(w, limit),
+            may_improve: resting,
+        }
+        if l.mode == .Shedding { l.room = next_room(l.room, limit, signals, c) }
+        let dwelt = l.mode_ns >= dwell_of(l.recovering, c)
+        next_mode(l.mode, dwelt, !c.gradual_shedding || l.room >= limit, signals, c)
+    } else {
+        l.mode
+    }
+    if mode != l.mode {
+        l.recovering = l.mode == .Shedding
+        l.mode = mode
+        l.mode_ns = 0
+        l.room = first
+    }
+    l.window = Window { peak: total(l.in_flight) }
+    l.refused = 0
+    if busy && drain_is_due(l) { start_drain(mut l.drain) }
+}
+
+priv fn drain_is_due(l: Limiter) -> bool {
+    if l.algorithm is .Gradient(c) && l.latency.recent_ns is .Some(recent_ns) {
+        let unit_ns = std.num.max(l.window_config.window_ns, recent_ns)
+        return l.drain.elapsed_ns >= std.u64.saturating_mul(unit_ns, c.test_every)
+    }
+    false
+}
+
+/// How much may be in flight before the pool closes: the limit, or less during a test.
+priv fn width_of(l: Limiter) -> u64 {
+    let limit = slots_of(l)
+    if is_narrow(l.drain) && l.algorithm is .Gradient(c) { return narrowed(limit, l.shares, c.test_keep) }
+    limit
+}
+
+priv fn move_limit(mut l: Limiter, limit: u64) {
+    l.limit = std.num.clamp(limit, l.min_limit * LIMIT_UNIT, l.max_limit * LIMIT_UNIT)
+}
+
+/// Asks to start one piece of work at `now_ns`. Never waits.
+pub fn Limiter.acquire(mut l: Limiter, now_ns: u64, priority: Priority) -> Admit {
+    tick(mut l, now_ns)
+    let rank = priority.rank()
+    let limit = slots_of(l)
+    let usual = refusal(limit, width_of(l), l.shares, l.in_flight, priority)
+    let floor = floor_of(limit, l.shares, priority)
+    // Critical work keeps its reserved slots even when the room is wide.
+    let room = std.num.min(l.room, limit - floor_of(limit, l.shares, .Critical))
+    if refusal_in(l.mode, room, usual, floor, l.in_flight, priority) is .Some(reason) {
+        let row = shed_index(reason)
+        l.sheds[row][rank] = std.u64.saturating_add(l.sheds[row][rank], 1)
+        if usual is .Some(_) && reason != .ModeShedding {
+            l.window.shed = true
+            if reason != .Testing { l.refused = std.u64.saturating_add(l.refused, 1) }
+        }
+        return .Shed(reason)
+    }
+    l.in_flight[rank] += 1
+    l.window.peak = std.num.max(l.window.peak, total(l.in_flight))
+    .Granted(Permit { limiter: l.id, priority, started_ns: now_ns, cuts: l.cuts, group: join(mut l.drain) })
+}
+
+/// Returns a permit at `now_ns`, with how the work ended.
+pub fn Limiter.release(mut l: Limiter, move p: Permit, now_ns: u64, outcome: Outcome) -> Released {
+    if p.limiter != l.id { return .Foreign(move p) }
+    let Permit { limiter: _, priority, started_ns, cuts, group } = move p
+    // Close a window that is due first: this result belongs to the next one.
+    tick(mut l, now_ns)
+    let latency_ns = if outcome == .Success { latency_of(started_ns, now_ns) } else { Option.None<u64> }
+    leave(mut l.drain, group, latency_ns)
+    match outcome {
+        .Success => add_success(mut l.window, latency_ns)
+        .Overload => add_overload(mut l.window, cuts == l.cuts)
+        .Ignored => {}
+    }
+    let rank = priority.rank()
+    // Only a permit from another limiter with the same id can find this at zero already.
+    l.in_flight[rank] = std.u64.saturating_sub(l.in_flight[rank], 1)
+    .Done
+}
+
+/// The form the limiter has now. In Degraded, callers may want to serve cheaper responses.
+pub fn Limiter.mode(l: Limiter) -> Mode { l.mode }
+
+/// Ends the limiter and returns how many permits were still out.
+///
+/// Those permits have no limiter to go back to: [[Permit.abandon]] them.
+pub fn Limiter.close(move l: Limiter) -> u64 {
+    let left = total(l.in_flight)
+    let Limiter { .. } = move l
+    left
+}

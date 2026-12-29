@@ -1,0 +1,14 @@
+/// The simulator's experiment with real parts: an HTTP server, sockets, threads and clocks.
+Package {
+    name: "real"
+    version: "0.1.0"
+    entry: "real.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "pricolici", caps: [] }
+        Dep { name: "pricolici_tasks", caps: [.Clock] }
+        Dep { name: "pricolici_http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "demo", caps: [.Env, .Stdio] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

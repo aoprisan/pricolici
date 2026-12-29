@@ -1,0 +1,27 @@
+/// Judges the fixes for a healthy service against the three criteria in DESIGN.md.
+namespace demo
+
+/// Reads lines from [[counts]] for `old` and `new`, and returns Markdown. `near` is the first of the two loads
+/// that are just below what the backend can do.
+pub fn healthy(text: str, loads: [u64; 4], near: u64) -> Option<str> {
+    let runs = read(text, ["old", "new"], loads) ?? { return .None }
+    let out = "### The three criteria\n\n| Criterion | Old | New | |\n|---|---|---|---|\n"
+    for setting in near..near + 2 {
+        let old = healthy_gap(runs, 0, setting)
+        let new = healthy_gap(runs, 1, setting)
+        out.push("| 1. Before the trouble at ${loads[setting]}/s, Gradient against no modes ")
+        out.push("| ${points(0 - old)} | ${points(0 - new)} | ${yes(new <= 10)} |\n")
+    }
+    for e in 0..2 {
+        let (wins, losses) = tally(runs, 1, e)
+        out.push("| 2. ${judged()[e].name()}, good answers in 8 settings ")
+        out.push("| | $wins wins, $losses losses | ${yes(losses <= 1)} |\n")
+    }
+    for e in 0..2 {
+        let worst = worst_critical(runs, 0, 1, e)
+        out.push("| 3. ${judged()[e].name()}, Critical in its worst setting ")
+        out.push("| | ${points(worst)} | ${yes(worst >= -20)} |\n")
+    }
+    out.push("\n${judge(text, loads)?}")
+    .Some(out)
+}

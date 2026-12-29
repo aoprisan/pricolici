@@ -1,0 +1,180 @@
+namespace demo
+
+test "the sign test needs 15 of 20" {
+    let theirs: Vec<u64> = Vec.filled(20, 10)
+    let ours: Vec<u64> = Vec.filled(20, 10)
+    assert verdict(ours, theirs, 1000) == "tie +0.0 (0 of 20)"
+    for i in 0..14 { ours[i] = 11 }
+    assert verdict(ours, theirs, 1000) == "tie +1.4 (14 of 20)"
+    ours[14] = 11
+    assert verdict(ours, theirs, 1000) == "**wins** +1.5 (15 of 20)"
+    assert verdict(theirs, ours, 1000) == "**loses** -1.5 (0 of 20)"
+}
+
+test "p99 is the wait that 99% stay within" {
+    let s = Slice.new()
+    assert s.p99() == 0
+    s.waits[5] = 99
+    s.waits[700] = 1
+    assert s.p99() == 5
+    s.waits[700] = 2
+    assert s.p99() == 700
+}
+
+test "bad arguments get no answer" {
+    assert answer(["x"])? is .None
+    assert answer(["results", "slower"])? is .None
+    assert answer(["results", "slower", "301"])? is .None
+    assert answer(["results", "sideways", "300"])? is .None
+}
+
+test "traffic depends on the seed and nothing else" {
+    let a = traffic_for(7, 300)
+    let b = traffic_for(7, 300)
+    let c = traffic_for(8, 300)
+    let same = a.len() == b.len()
+    for i in 0..a.len() { same = same && a[i].at_ns == b[i].at_ns && a[i].work == b[i].work }
+    assert same
+    assert a[0].at_ns != c[0].at_ns
+    assert traffic_for(std.u64.MAX, 300).len() > 0
+}
+
+test "judging needs a complete set of counts, from the same traffic" {
+    let old = ""
+    let new = ""
+    for s in ["slower", "fewer"] {
+        for load in FRESH_LOADS {
+            for e in 0..judged().len() {
+                for seed in 0..SEEDS {
+                    old.push("old $s $load $e $seed 100 50 10 5 40 30 20 10\n")
+                    new.push("new $s $load $e $seed 100 60 10 4 40 40 20 10\n")
+                }
+            }
+        }
+    }
+    let text = judge("$old$new", FRESH_LOADS) ?? ""
+    assert text.contains("| Slower, 450/s | 50.0 | 60.0 | **wins** +10.0 (20 of 20) | 50.0 | 40.0 |")
+    assert text.contains("| 40.0 | **loses** -10.0 (0 of 20) | 75.0 | 100.0 |\n")
+    assert judge(old, FRESH_LOADS) is .None
+    assert judge("$old$new$new", FRESH_LOADS) is .None
+    assert judge("nonsense", FRESH_LOADS) is .None
+    assert judge("$old${new.replace(" 100 60 ", " 101 60 ")}", FRESH_LOADS) is .None
+}
+
+test "splitting finds which change costs Critical" {
+    let text = ""
+    let versions = ["neither", "latency", "room", "both"]
+    for v in 0..4 {
+        // Latency gives more good answers, and room takes answers from Critical.
+        let good = if v == 1 || v == 3 { 600u64 } else { 500 }
+        let critical = if v >= 2 { 95u64 } else { 99 }
+        for s in ["slower", "fewer"] {
+            for load in SPLIT_LOADS {
+                for e in 0..judged().len() {
+                    for seed in 0..SEEDS {
+                        text.push("${versions[v]} $s $load $e $seed 1000 $good 100 $critical 400 390 200 190\n")
+                    }
+                }
+            }
+        }
+    }
+    let table = split(text) ?? ""
+    assert table.contains("| Only latency | +0.0: met | 8, 0; 8, 0: met | +0.0; +0.0: met |")
+    assert table.contains("| Only room | +0.0: met | 0, 0; 0, 0: **not met** | -4.0; -4.0: **not met** |")
+    assert table.contains("| Both | +0.0: met | 8, 0; 8, 0: met | -4.0; -4.0: **not met** |")
+    assert table.contains("| Fixed 20 | +0.0 | +0.0 | -4.0 | -4.0 |")
+    assert split(text.replace("both ", "new ")) is .None
+}
+
+test "every trial has seeds and loads of its own" {
+    let loads: Vec<u64> = []
+    for list in [FRESH_LOADS, SPLIT_LOADS, HEALTHY_LOADS, PRESSURE_LOADS] {
+        for x in list {
+            assert !loads.contains(x)
+            loads.push(x)
+        }
+    }
+    assert seed_for(450) == .Some(101) && seed_for(400) == .Some(201)
+    assert seed_for(500) == .Some(301) && seed_for(1350) == .Some(401)
+    assert seed_for(900) is .None
+}
+
+test "the fix for a healthy service is held to each criterion" {
+    let text = ""
+    for v in ["old", "new"] {
+        for s in ["slower", "fewer"] {
+            for load in HEALTHY_LOADS {
+                for e in 0..judged().len() {
+                    for seed in 0..SEEDS {
+                        // New Gradient misses 11 in 1000 before the trouble at 950, and 10 at 800.
+                        let missed: u64 = if load == 800 { 10 } else { 11 }
+                        let early = if v == "new" && e == 1 { 1000 - missed } else { 1000 }
+                        // New Fixed 20 loses good answers at two loads when workers vanish, and Critical too.
+                        let worse = v == "new" && e == 0 && s == "fewer" && load <= 800
+                        let good: u64 = if worse { 499 } else { 500 }
+                        let critical: u64 = if worse { 978 } else { 999 }
+                        text.push("$v $s $load $e $seed 3000 $good 1000 $critical 1000 $early 200 190\n")
+                    }
+                }
+            }
+        }
+    }
+    let table = healthy(text, HEALTHY_LOADS, 1) ?? ""
+    assert table.contains("at 800/s, Gradient against no modes | +0.0 | -1.0 | met |")
+    assert table.contains("at 950/s, Gradient against no modes | +0.0 | -1.1 | **not met** |")
+    assert table.contains("2. Fixed 20, good answers in 8 settings | | 0 wins, 2 losses | **not met** |")
+    assert table.contains("2. Gradient, good answers in 8 settings | | 0 wins, 0 losses | met |")
+    assert table.contains("3. Fixed 20, Critical in its worst setting | | -2.1 | **not met** |")
+    assert table.contains("3. Gradient, Critical in its worst setting | | +0.0 | met |")
+}
+
+test "a shorter wait is held to each criterion" {
+    let text = ""
+    for v in ["old", "new"] {
+        for s in ["slower", "fewer"] {
+            for load in RECOVERY_LOADS {
+                for e in 0..judged().len() {
+                    for seed in 0..SEEDS {
+                        // Fixed 20 gains 4.0 points after the trouble, and Gradient 3.0 but for one loss. The
+                        // load that nothing recovers from would spoil both means.
+                        let bad = e == 1 && s == "slower" && load == 550
+                        let usual: i64 = if e == 0 { 40 } else { 30 }
+                        let gain: i64 = if load == 1400 { -90 } else if bad { -10 } else { usual }
+                        let after = if v == "new" { 800 + gain } else { 800 }
+                        let good: u64 = if v == "new" && e == 1 && load < 900 { 499 } else { 500 }
+                        let critical: u64 = if v == "new" && load == 1400 { 979 - e } else { 1000 }
+                        text.push("$v $s $load $e $seed 3000 $good 1000 $critical 1000 900 1000 $after\n")
+                    }
+                }
+            }
+        }
+    }
+    let table = recovery(text, RECOVERY_LOADS) ?? ""
+    assert table.contains("| 1. Fixed 20, good answers in the 10 s after the trouble")
+    assert table.contains("mean of 6 settings | +4.0, 0 losses | met |")
+    assert table.contains("mean of 6 settings | +2.3, 1 losses | **not met** |")
+    assert table.contains("Fixed 20, good answers over the whole run in 8 settings | 0 wins, 0 losses | met |")
+    assert table.contains("in 8 settings | 0 wins, 4 losses | **not met** |")
+    assert table.contains("Fixed 20, Critical over the whole run in its worst setting | -2.1 | **not met**")
+    assert table.contains("Gradient, Critical over the whole run in its worst setting | -2.2 | **not met**")
+    assert table.contains("| Fixed 20 | Fewer, 820/s | 80.0 | 84.0 | **wins** +4.0 (20 of 20) |")
+    assert recovery(text, AFTER_LOADS) is .None
+    assert recovery("", RECOVERY_LOADS) is .None
+}
+
+test "the counts split a run by when its requests arrived" {
+    // A low load, to be quick.
+    let first = (counts(.Fewer, 20, 1)?).lines()[0].clone()
+    let word: Vec<str> = []
+    for w in first.split(" ") { word.push(w.clone()) }
+    let early: u64 = 0
+    let after: u64 = 0
+    let traffic = traffic_for(1, 20)
+    for a in traffic {
+        if a.at_ns < 40_000 * MS { early += 1 }
+        if a.at_ns >= 80_000 * MS && a.at_ns < 90_000 * MS { after += 1 }
+    }
+    assert number(word[4]) == .Some(traffic.len())
+    assert number(word[8]) == .Some(early)
+    assert number(word[10]) == .Some(after) && after > 0
+}

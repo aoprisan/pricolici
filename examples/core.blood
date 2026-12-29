@@ -1,0 +1,26 @@
+/// The limiter alone. You pass the time in, so this uses made-up times and always prints the same.
+namespace app
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let config = pricolici.Config {
+            id: 1, algorithm: .Fixed, initial_limit: 24, min_limit: 4, max_limit: 200,
+        }
+        let limiter = pricolici.Limiter.new(config) catch {
+            _ => { std.sys.Stdio.eprintln("bad config"); return 1 }
+        }
+        match move limiter.acquire(0, .High) {
+            .Granted(permit) => {
+                // Do the work, then say how it went. This took 5 ms.
+                match move limiter.release(move permit, 5_000_000, .Success) {
+                    .Done => std.sys.Stdio.eprintln("done")
+                    .Foreign(stray) => pricolici.Permit.abandon(move stray)
+                }
+            }
+            .Shed(reason) => std.sys.Stdio.eprintln("refused: $reason")
+        }
+        let still_out = pricolici.Limiter.close(move limiter)
+        std.sys.Stdio.eprintln("permits still out: $still_out")
+        0
+    }
+}

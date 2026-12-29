@@ -1,0 +1,211 @@
+/// The server under test: the limiter, in front of a backend with a few workers and a finite queue.
+///
+/// The backend is made of threads. Its workers sleep for as long as the work takes, so they need no CPU. It
+/// follows the simulator's rules: a caller that gives up leaves its work behind, and a full queue rejects.
+namespace real
+
+/// One piece of work, and where to say that it is done.
+priv linear struct Job { work: u64, done: std.sync.Sink<bool> }
+
+@derive(Copy)
+priv enum Answer { Done, Late, Full }
+
+priv shareable service Backend {
+    /// Starts the clock that the parts of the run follow.
+    fn begin()
+    /// Waits until the work is done, or [[demo.DEADLINE_NS]] has passed.
+    fn ask(work: u64) -> Answer
+    fn stop()
+}
+
+/// The time between `/start` and the first request.
+priv const LEAD_NS: u64 = 100 * demo.MS
+
+priv layer Threads(
+    jobs: std.sync.Channel<Job>, began_ns: std.sync.Atomic<u64>, stopped: std.sync.WaitFlag,
+): Backend needs { std.sys.Clock } {
+    fn begin() { began_ns.store(std.sys.Clock.now() + LEAD_NS, .SeqCst) }
+    fn ask(work: u64) -> Answer {
+        let reply: std.sync.Channel<bool> = std.sync.Channel.new(1)
+        let answer: Answer = match move jobs.try_send(Job { work, done: reply.sink() }) {
+            .Ok(_) => if reply.recv_timeout(demo.DEADLINE_NS) is .Ok(_) { .Done } else { .Late }
+            .Err(.Full { item }) => { drop_job(move item); .Full }
+            .Err(.Closed { item }) => { drop_job(move item); .Full }
+        }
+        std.sync.Channel.release(move reply)
+        answer
+    }
+    fn stop() { stopped.notify_all() }
+}
+
+priv fn drop_job(move job: Job) {
+    let Job { done, .. } = move job
+    std.sync.Sink.release(move done)
+}
+
+/// What the backend is like now. Before `/start` it is as in the first part.
+priv fn part_now(parts: [demo.Part], began_ns: std.sync.Atomic<u64>) -> demo.Part needs { std.sys.Clock } {
+    let since = std.u64.saturating_sub(std.sys.Clock.now(), began_ns.load(.SeqCst))
+    let end: u64 = 0
+    for p in parts {
+        end += p.length_ns
+        if since < end { return p }
+    }
+    parts[parts.len() - 1]
+}
+
+/// Worker number `me` of the backend. While the backend has fewer workers than that, it takes nothing.
+priv fn work(
+    me: u64, jobs: std.sync.Channel<Job>, parts: [demo.Part], began_ns: std.sync.Atomic<u64>,
+) needs { std.sys.Clock } {
+    loop {
+        if part_now(parts, began_ns).workers <= me {
+            if jobs.is_closed() { return }
+            std.sys.Clock.sleep(std.time.millis(1))
+            continue
+        }
+        // Waits only briefly, so that it notices when it should disappear.
+        match move jobs.recv_timeout(5 * demo.MS) {
+            .Ok(job) => {
+                let Job { work, done } = move job
+                let ns = part_now(parts, began_ns).mean_ns * work / demo.ONE
+                std.sys.Clock.sleep(std.time.nanos(ns))
+                // Nobody listens if the caller gave up.
+                let _ = done.try_send(true)
+                std.sync.Sink.release(move done)
+            }
+            .Err(.Timeout) => {}
+            .Err(.Closed) => return
+        }
+    }
+}
+
+/// Reads `/work?PRIORITY.WORK`. A real server must not let clients choose their priority.
+priv fn wanted(query: [u8]) -> Option<(pricolici.Priority, u64)> {
+    if query.len() < 3 || query[0] < 48 || query[1] != 46 { return .None }
+    let priority = pricolici.Priority.from_rank((query[0] - 48).to_u64()) ?? { return .None }
+    let at: u64 = 2
+    let work: Option<u64> = try std.bytes.parse_u64(query, 10, mut at)
+    match work {
+        .Some(w) => if at == query.len() { .Some((priority, w)) } else { .None }
+        .None => .None
+    }
+}
+
+priv layer ByQuery: pricolici_http.Policy {
+    fn priority(_meta: http.RequestMeta, req: http.Request) -> pricolici.Priority {
+        match wanted(req.query()) {
+            .Some((priority, _)) => priority
+            .None => .Low
+        }
+    }
+}
+
+priv layer Front: http.WorkerHandler needs { Backend } {
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        match wanted(req.query()) {
+            .Some((_, work)) => match Backend.ask(work) {
+                .Done => .Reply(http.Response.ok("done"))
+                .Late => .Reply(http.Response.text(504, "late"))
+                .Full => .Reply(http.Response.text(503, "full"))
+            }
+            .None => .Reply(http.Response.status(400))
+        }
+    }
+}
+
+priv layer Site(gate: pricolici_tasks.Gate): http.Exchange needs { Backend } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add_with_plan(.Get, "/work", 1, .Worker {})?
+        b.add_with_plan(.Get, "/start", 2, .Buffer {})?
+        b.add_with_plan(.Get, "/out", 3, .Buffer {})?
+        b.add_with_plan(.Get, "/stop", 4, .Buffer {})?
+    }
+    fn handle(meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        match meta.route_id {
+            2 => { Backend.begin(); .Reply(http.Response.ok("started")) }
+            3 => .Reply(http.Response.ok("${gate.snapshot().in_flight}"))
+            4 => { Backend.stop(); .Reply(http.Response.ok("stopping")) }
+            _ => .Reply(http.Response.status(404))
+        }
+    }
+}
+
+/// Requests that the server can handle at once. A limit above this could never be reached.
+priv const HANDLERS: u64 = 160
+/// So the limiters may go no higher than this, which leaves threads to refuse requests with.
+priv const MOST: u64 = 100
+
+/// The limiter's settings: the simulator's, but for the highest limit.
+pub fn config_of(e: demo.Entry) -> pricolici.Config { pricolici.Config { max_limit: MOST, ..e.config() } }
+
+@derive(Eq, Show)
+pub struct Fault { pub why: str }
+
+priv fn most_workers(parts: [demo.Part]) -> u64 {
+    let most: u64 = 0
+    for p in parts { most = std.num.max(most, p.workers) }
+    most
+}
+
+/// Runs the server, its handlers and the backend's workers. Returns whether the server ended well.
+priv fn run_server(
+    gate: pricolici_tasks.Gate, pool: http.WorkerPool, jobs: std.sync.Channel<Job>, parts: [demo.Part],
+    began_ns: std.sync.Atomic<u64>, stopped: std.sync.WaitFlag, ready: std.sync.Channel<u16>,
+) -> bool needs { std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    provide {
+        http.SseHub.None, http.Ticker.None, http.PipeLane.None, ByQuery, Threads(jobs, began_ns, stopped), Front
+    } {
+        provide { pricolici_http.Limited(gate), http.WorkerLane.FromPool(pool), Site(gate) } {
+            scope {
+                let handlers = fork { pool.run() }
+                let backend = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+                for me in 0..most_workers(parts) {
+                    backend.push_linear(fork { work(me, jobs, parts, began_ns) })
+                }
+                let ran = try {
+                    let (server, handle) = http.BoundServer.bind(http.ServerConfig { drain_ms: 500 })?
+                    let _ = ready.try_send(server.port())
+                    let closer = fork {
+                        while !stopped.wait_timeout(1_000_000_000) {}
+                        handle.shutdown()
+                    }
+                    let ran: Option<()> = try http.BoundServer.run(move server)
+                    stopped.notify_all()
+                    std.tasks.Task.join_ok(move closer)
+                    http.ServerHandle.release(move handle)
+                    ran is .Some(_)
+                } catch { std.sys.IoError { .. } => false }
+                pool.close()
+                std.tasks.Task.join_ok(move handlers)
+                jobs.close()
+                for t in move backend { std.tasks.Task.join_ok(move t) }
+                ran
+            }
+        }
+    }
+}
+
+/// Serves until someone asks for `/stop`. Tells `ready` its port. Fails if a permit went missing.
+pub fn serve(config: pricolici.Config, parts: [demo.Part], ready: std.sync.Channel<u16>) needs {
+    std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock
+} fails { Fault } {
+    let gate = pricolici_tasks.Gate.new(config) catch { _ => fail Fault { why: "bad limiter config" } }
+    let offload = http.OffloadOptions { max_in_flight: 10_000 }
+    let pool = http.WorkerPool.new(http.WorkerConfig { workers: HANDLERS, offload }) catch {
+        http.WorkerLimitExceeded { limit, .. } => {
+            let _ = pricolici_tasks.Gate.close(move gate)
+            fail Fault { why: "this machine allows only $limit handlers" }
+        }
+    }
+    let jobs: std.sync.Channel<Job> = std.sync.Channel.new(demo.QUEUE)
+    let began_ns: std.sync.Atomic<u64> = std.sync.Atomic.new(std.u64.MAX)
+    let stopped = std.sync.WaitFlag.new()
+    let ran = run_server(gate, pool, jobs, parts, began_ns, stopped, ready)
+    http.WorkerPool.release(move pool)
+    std.sync.Channel.close_drain(move jobs) { move job => drop_job(move job) }
+    std.sync.WaitFlag.close(move stopped)
+    let out = pricolici_tasks.Gate.close(move gate)
+    if !ran { fail Fault { why: "the server failed" } }
+    if out != .Some(0) { fail Fault { why: "permits still out: $out" } }
+}

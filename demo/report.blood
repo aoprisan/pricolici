@@ -1,0 +1,120 @@
+/// Text for the terminal and for RESULTS.md.
+namespace demo
+
+/// `n` out of `all` as a percentage with one decimal, rounded down.
+pub fn percent(n: u64, all: u64) -> str { if all == 0 { "-" } else { tenths(n * 1000 / all) } }
+
+pub fn tenths(x: u64) -> str { "${x / 10}.${x % 10}" }
+
+priv fn pad(s: str, width: u64) -> str {
+    let out = s.clone()
+    while out.len() < width { out = " $out" }
+    out
+}
+
+/// Two runs side by side in time, on one seed.
+pub fn timeline(scenario: Scenario, seed: u64, load: u64) -> str fails { pricolici.ConfigError } {
+    let out = "${scenario.title()} from 40 s to 80 s. $load requests/s, seed $seed.\n"
+    out.push("good: % of requests answered within 100 ms. p99: ms. shed: % by priority.\n")
+    let traffic = traffic_for(seed, load)
+    let parts = scenario.parts()
+    for e in [FIXED, GRADIENT] {
+        out.push("\n${e.name()}\n")
+        out.push("   time  limit  mode       good    p99   shed: critical   high normal    low\n")
+        let all = Slice.new()
+        let start_s: u64 = 0
+        for s in play(e, traffic, parts)? {
+            out.push("${pad("$start_s s", 7)} ${pad("${s.limit}", 6)}  ${main_mode(s)}")
+            out.push(" ${pad(percent(sum(s.good), sum(s.offered)), 6)} ${pad(tenths(s.p99()), 6)}")
+            out.push("         ")
+            for i in 0..4 { out.push(" ${pad(percent(s.shed[i], s.offered[i]), 6)}") }
+            out.push("\n")
+            all.add(s)
+            start_s += SLICE_NS / (1000 * MS)
+        }
+        out.push("  total                 ${pad(percent(sum(all.good), sum(all.offered)), 6)}")
+        out.push(" ${pad(tenths(all.p99()), 6)}         ")
+        for i in 0..4 { out.push(" ${pad(percent(all.shed[i], all.offered[i]), 6)}") }
+        out.push("\n")
+    }
+    out
+}
+
+/// The mode that most requests of the slice met.
+priv fn main_mode(s: Slice) -> str {
+    if s.modes[2] > s.modes[0] && s.modes[2] > s.modes[1] { return "Shedding" }
+    if s.modes[1] > s.modes[0] { return "Degraded" }
+    "Normal  "
+}
+
+/// One entry's runs over all seeds.
+priv struct Total {
+    /// Good answers in each seed's whole run.
+    good: Vec<u64>,
+    /// Good critical answers in each seed's whole run.
+    critical: Vec<u64>,
+    parts: Vec<Slice>,
+    all: Slice,
+}
+
+/// All entries in one scenario at one load, as Markdown.
+pub fn compare(scenario: Scenario, load: u64) -> str fails { pricolici.ConfigError } {
+    let list = entries()
+    let totals: Vec<Total> = []
+    for _ in 0..list.len() {
+        let parts: Vec<Slice> = [Slice.new(), Slice.new(), Slice.new()]
+        totals.push(Total { good: [], critical: [], parts, all: Slice.new() })
+    }
+    for seed in 1..SEEDS + 1 {
+        let traffic = traffic_for(seed, load)
+        for i in 0..list.len() {
+            let run = Slice.new()
+            let at: u64 = 0
+            for s in play(list[i], traffic, scenario.parts())? {
+                totals[i].parts[at * SLICE_NS / PART_NS].add(s)
+                run.add(s)
+                at += 1
+            }
+            totals[i].good.push(sum(run.good))
+            totals[i].critical.push(run.good[0])
+            totals[i].all.add(run)
+        }
+    }
+    let out = "### ${scenario.title()}, $load requests/s\n\n"
+    out.push("| | Good, % | before | during | after | Critical good, during | p99 during, ms | Shed, % ")
+    out.push("| Good vs Fixed 20, points (seeds won) | Critical vs Fixed 20 |\n")
+    out.push("|---|---|---|---|---|---|---|---|---|---|\n")
+    for i in 0..list.len() {
+        let t = totals[i]
+        out.push("| ${list[i].name()} | ${good_of(t.all)}")
+        for p in t.parts { out.push(" | ${good_of(p)}") }
+        out.push(" | ${percent(t.parts[1].good[0], t.parts[1].offered[0])} | ${tenths(t.parts[1].p99())}")
+        out.push(" | ${percent(sum(t.all.shed), sum(t.all.offered))}")
+        if i == 0 {
+            out.push(" | | |\n")
+        } else {
+            out.push(" | ${verdict(t.good, totals[0].good, sum(t.all.offered))}")
+            out.push(" | ${verdict(t.critical, totals[0].critical, t.all.offered[0])} |\n")
+        }
+    }
+    out.push("\n")
+    out
+}
+
+priv fn good_of(s: Slice) -> str { percent(sum(s.good), sum(s.offered)) }
+
+/// Compares seed by seed. 15 of 20 is the fewest wins that chance gives less than 5% of the time, in a
+/// two-sided sign test.
+pub fn verdict(ours: [u64], theirs: [u64], offered: u64) -> str {
+    let wins: u64 = 0
+    let losses: u64 = 0
+    for i in 0..ours.len() {
+        if ours[i] > theirs[i] { wins += 1 }
+        if ours[i] < theirs[i] { losses += 1 }
+    }
+    let a = sum(ours)
+    let b = sum(theirs)
+    let gap = if a >= b { "+${percent(a - b, offered)}" } else { "-${percent(b - a, offered)}" }
+    let word = if wins >= 15 { "**wins**" } else if losses >= 15 { "**loses**" } else { "tie" }
+    "$word $gap ($wins of ${ours.len()})"
+}

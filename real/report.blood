@@ -1,0 +1,191 @@
+/// Compares the real server with the simulator, and checks the four claims in DESIGN.md.
+namespace real
+
+/// None of these seeds had been run when they were chosen.
+pub const FIRST_SEED: u64 = 911
+pub const RUNS: u64 = 10
+
+/// Good answers in one part of one run: of all requests, and of the Critical ones.
+@derive(Copy, Eq, Show)
+priv struct Count { offered: u64 = 0, good: u64 = 0, critical: u64 = 0, critical_good: u64 = 0 }
+
+priv fn include(mut c: Count, other: Count) {
+    c.offered += other.offered
+    c.good += other.good
+    c.critical += other.critical
+    c.critical_good += other.critical_good
+}
+
+/// Which run: 0 for the simulator or 1 for the server, then 0 for slower or 1 for fewer, then the entry.
+@derive(Copy)
+priv struct Key { kind: u64, scenario: u64, entry: u64 }
+
+priv const SIM: u64 = 0
+priv const REAL: u64 = 1
+
+priv fn place(k: Key, seed: u64, part: u64) -> u64 {
+    (((k.kind * 2 + k.scenario) * 4 + k.entry) * RUNS + seed) * 3 + part
+}
+
+priv struct Book {
+    counts: Vec<Count>,
+    /// Requests that were sent late or got no answer, and all requests.
+    amiss: u64,
+    asked: u64,
+}
+
+/// `None` unless there is exactly one line for each run, part and priority, both kinds of run had the same
+/// traffic, and every real run has its check.
+priv fn read(text: str) -> Option<Book> {
+    let b = Book { counts: Vec.filled(2 * 2 * 4 * RUNS * 3, Count {}), amiss: 0, asked: 0 }
+    let seen: Vec<bool> = Vec.filled(b.counts.len() * 4, false)
+    let checks: Vec<bool> = Vec.filled(2 * 4 * RUNS, false)
+    for line in text.lines() {
+        let word: Vec<str> = []
+        for w in line.split(" ") { word.push(w.clone()) }
+        if word.len() != 9 { return .None }
+        let scenario: u64 = if word[1] == "slower" { 0 } else if word[1] == "fewer" { 1 } else { return .None }
+        let n: Vec<u64> = []
+        for i in 2..9 { n.push(number(word[i]) ?? { return .None }) }
+        if n[0] >= 4 || n[1] < FIRST_SEED || n[1] >= FIRST_SEED + RUNS { return .None }
+        let seed = n[1] - FIRST_SEED
+        if word[0] == "check" {
+            let at = (scenario * 4 + n[0]) * RUNS + seed
+            if checks[at] { return .None }
+            checks[at] = true
+            b.amiss += n[2] + n[3]
+            b.asked += n[4]
+            continue
+        }
+        let kind = if word[0] == "sim" { SIM } else if word[0] == "real" { REAL } else { return .None }
+        if n[2] >= 3 || n[3] >= 4 || n[5] > n[4] { return .None }
+        let at = place(Key { kind, scenario, entry: n[0] }, seed, n[2])
+        if seen[at * 4 + n[3]] { return .None }
+        seen[at * 4 + n[3]] = true
+        let critical = if n[3] == 0 { n[4] } else { 0 }
+        let critical_good = if n[3] == 0 { n[5] } else { 0 }
+        include(mut b.counts[at], Count { offered: n[4], good: n[5], critical, critical_good })
+    }
+    for x in seen { if !x { return .None } }
+    for x in checks { if !x { return .None } }
+    let half = b.counts.len() / 2
+    for i in 0..half {
+        // A request without an answer is missing from the real counts, so they may be a little lower.
+        if b.counts[i].offered < b.counts[half + i].offered || b.counts[half + i].critical == 0 { return .None }
+    }
+    .Some(b)
+}
+
+/// One part, or all three if `part` is 3, over one seed or, if `seed` is [[RUNS]], over all.
+priv fn total(b: Book, k: Key, seed: u64, part: u64) -> Count {
+    let c = Count {}
+    for s in 0..RUNS {
+        for p in 0..3 {
+            let wanted = (seed == RUNS || s == seed) && (part == 3 || p == part)
+            if wanted { include(mut c, b.counts[place(k, s, p)]) }
+        }
+    }
+    c
+}
+
+/// `good` of `all` in tenths of a percent, rounded.
+priv fn share(good: u64, all: u64) -> i64 { ((good * 1000 + all / 2) / std.num.max(all, 1)).to_i64() }
+priv fn good_share(c: Count) -> i64 { share(c.good, c.offered) }
+priv fn critical_share(c: Count) -> i64 { share(c.critical_good, c.critical) }
+
+priv fn shown(x: i64) -> str {
+    let size = std.num.max(x, 0 - x)
+    "${if x < 0 { "-" } else { "" }}${size / 10}.${size % 10}"
+}
+
+priv fn yes(b: bool) -> str { if b { "holds" } else { "**doesn't hold**" } }
+priv fn scenario_name(s: u64) -> str { if s == 0 { "Slower" } else { "Fewer" } }
+
+/// Reads the lines that `real drive` and `real sim` print for every run, and returns Markdown.
+pub fn report(text: str) -> Option<str> {
+    let b = read(text) ?? { return .None }
+    let names = entries()
+    let out = "Requests sent over 5 ms late or never answered: ${b.amiss} of ${b.asked}. "
+    let enough = b.amiss * 1000 <= b.asked
+    out.push(if enough { "The runs count.\n\n" } else { "**Too many: these runs don't count.**\n\n" })
+
+    out.push("## The four claims\n\n| Claim | Where | Measured | |\n|---|---|---|---|\n")
+    for scenario in 0..2 {
+        for entry in [0u64, 2] {
+            let with = Key { kind: REAL, scenario, entry }
+            let without = Key { entry: entry + 1, ..with }
+            let gain = critical_share(total(b, with, RUNS, 1)) - critical_share(total(b, without, RUNS, 1))
+            let wins: u64 = 0
+            for s in 0..RUNS {
+                if critical_share(total(b, with, s, 1)) > critical_share(total(b, without, s, 1)) { wins += 1 }
+            }
+            let place = "${scenario_name(scenario)}, ${names[entry].name()}"
+            out.push("| 1. Modes protect Critical during trouble | $place ")
+            let holds = yes(gain >= 100 && wins >= 9)
+            out.push("| ${shown(gain)} points more, on $wins of $RUNS seeds | $holds |\n")
+        }
+    }
+    for scenario in 0..2 {
+        let with = Key { kind: REAL, scenario, entry: 0 }
+        let without = Key { entry: 1, ..with }
+        let cost = good_share(total(b, without, RUNS, 3)) - good_share(total(b, with, RUNS, 3))
+        let wins: u64 = 0
+        for s in 0..RUNS {
+            if good_share(total(b, without, s, 3)) > good_share(total(b, with, s, 3)) { wins += 1 }
+        }
+        out.push("| 2. Modes cost good answers overall | ${scenario_name(scenario)}, Fixed 20 ")
+        out.push("| ${shown(cost)} points fewer, on $wins of $RUNS seeds | ${yes(wins >= 9)} |\n")
+    }
+    let with = Count {}
+    let without = Count {}
+    for scenario in 0..2 {
+        include(mut with, total(b, Key { kind: REAL, scenario, entry: 2 }, RUNS, 0))
+        include(mut without, total(b, Key { kind: REAL, scenario, entry: 3 }, RUNS, 0))
+    }
+    let gap = good_share(without) - good_share(with)
+    out.push("| 3. Modes cost a healthy service little | Before trouble, Gradient ")
+    out.push("| ${shown(gap)} points fewer | ${yes(gap <= 10)} |\n")
+    let far: i64 = 0
+    let far_critical: i64 = 0
+    for scenario in 0..2 {
+        for entry in 0..4 {
+            let sim = Key { kind: SIM, scenario, entry }
+            let real = Key { kind: REAL, ..sim }
+            for part in 0..3 {
+                let d = good_share(total(b, real, RUNS, part)) - good_share(total(b, sim, RUNS, part))
+                far = std.num.max(far, std.num.max(d, 0 - d))
+            }
+            let d = critical_share(total(b, real, RUNS, 1)) - critical_share(total(b, sim, RUNS, 1))
+            far_critical = std.num.max(far_critical, std.num.max(d, 0 - d))
+        }
+    }
+    out.push("| 4. The simulator is close | Good answers, 24 numbers | at most ${shown(far)} points apart ")
+    out.push("| ${yes(far <= 50)} |\n")
+    out.push("| 4. The simulator is close | Critical during trouble, 8 numbers ")
+    out.push("| at most ${shown(far_critical)} points apart | ${yes(far_critical <= 100)} |\n")
+
+    for scenario in 0..2 {
+        let which: demo.Scenario = if scenario == 0 { .Slower } else { .Fewer }
+        out.push("\n## ${which.title()}\n\n| Limiter | | Good, % | before | during | after ")
+        out.push("| Critical good, during | lowest and highest seed |\n|---|---|---|---|---|---|---|---|\n")
+        for entry in 0..4 {
+            for kind in [REAL, SIM] {
+                let k = Key { kind, scenario, entry }
+                out.push(if kind == REAL { "| ${names[entry].name()} | server" } else { "| | simulator" })
+                for part in [3u64, 0, 1, 2] {
+                    out.push(" | ${shown(good_share(total(b, k, RUNS, part)))}")
+                }
+                let low: i64 = 1000
+                let high: i64 = 0
+                for s in 0..RUNS {
+                    let x = critical_share(total(b, k, s, 1))
+                    low = std.num.min(low, x)
+                    high = std.num.max(high, x)
+                }
+                let critical = shown(critical_share(total(b, k, RUNS, 1)))
+                out.push(" | $critical | ${shown(low)} to ${shown(high)} |\n")
+            }
+        }
+    }
+    .Some(out)
+}

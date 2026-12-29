@@ -1,0 +1,64 @@
+/// Judges the shorter waits in Degraded against the three criteria in DESIGN.md.
+namespace demo
+
+/// How much more of the requests in the 10 s after the trouble got good answers than before the change, in
+/// tenths of a point, and whether a sign test over the seeds calls that a win, a loss or a tie.
+priv struct Gain { old: u64, new: u64, offered: u64, points: i64, verdict: str }
+
+priv fn gain_after(runs: [Count], setting: u64, entry: u64) -> Gain {
+    let old: Vec<u64> = []
+    let new: Vec<u64> = []
+    let offered: u64 = 0
+    for seed in 0..SEEDS {
+        let a = runs[place(0, setting, entry, seed)]
+        old.push(a.after_good)
+        new.push(runs[place(1, setting, entry, seed)].after_good)
+        offered += a.after
+    }
+    let change = (sum(new).to_i64() - sum(old).to_i64()) * 1000 / std.num.max(offered, 1).to_i64()
+    Gain { old: sum(old), new: sum(new), offered, points: change, verdict: verdict(new, old, offered) }
+}
+
+/// Reads lines from [[counts]] for `old` and `new`, and returns Markdown. The first three loads are below what
+/// the healthy backend can do, so that it can recover at all.
+pub fn recovery(text: str, by: [u64; 4]) -> Option<str> {
+    let runs = read(text, ["old", "new"], by) ?? { return .None }
+    let list = judged()
+    let loads = by.len()
+    let out = "### The three criteria\n\n| Criterion | | |\n|---|---|---|\n"
+    for e in 0..2 {
+        let all: i64 = 0
+        let losses: u64 = 0
+        for setting in 0..2 * loads {
+            if setting % loads == loads - 1 { continue }
+            let g = gain_after(runs, setting, e)
+            all += g.points
+            if g.verdict.starts_with("**loses**") { losses += 1 }
+        }
+        let mean = all / (2 * loads - 2).to_i64()
+        let least: i64 = if e == 0 { 40 } else { 20 }
+        out.push("| 1. ${list[e].name()}, good answers in the 10 s after the trouble, mean of 6 settings ")
+        out.push("| ${points(mean)}, $losses losses | ${yes(mean >= least && losses == 0)} |\n")
+    }
+    for e in 0..2 {
+        let (wins, losses) = tally(runs, 1, e)
+        out.push("| 2. ${list[e].name()}, good answers over the whole run in 8 settings ")
+        out.push("| $wins wins, $losses losses | ${yes(losses <= 1)} |\n")
+    }
+    for e in 0..2 {
+        let worst = worst_critical(runs, 0, 1, e)
+        out.push("| 3. ${list[e].name()}, Critical over the whole run in its worst setting ")
+        out.push("| ${points(worst)} | ${yes(worst >= -20)} |\n")
+    }
+    out.push("\n### Good answers in the 10 s after the trouble, %\n\n")
+    out.push("| Limiter | Setting | Old | New | Change, points (seeds won) |\n|---|---|---|---|---|\n")
+    for e in 0..list.len() {
+        for setting in 0..2 * loads {
+            let g = gain_after(runs, setting, e)
+            out.push("| ${list[e].name()} | ${setting_name(by, setting)}")
+            out.push(" | ${percent(g.old, g.offered)} | ${percent(g.new, g.offered)} | ${g.verdict} |\n")
+        }
+    }
+    out.push("\n${judge(text, by)?}")
+    .Some(out)
+}
