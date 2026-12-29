@@ -17,8 +17,8 @@ pub struct Part {
     pub length_ns: u64,
     pub workers: u64,
     pub mean_ns: u64,
-    /// Whether the workers are cores that share everything admitted, as threads do. Then nothing waits, and more
-    /// work than cores slows all of it down.
+    /// Whether the workers are cores that share everything admitted, as threads do. Then nothing waits, and
+    /// more work than cores slows all of it down.
     pub shared: bool = false,
 }
 
@@ -90,8 +90,8 @@ priv struct Backend {
     part: u64,
     /// When the current part ends.
     turn_ns: u64,
-    /// Time as the running work sees it. It runs slower than real time while cores share more work than there are
-    /// of them.
+    /// Time as the running work sees it. It runs slower than real time while cores share more work than there
+    /// are of them.
     clock_ns: u64,
     running: Vec<Job>,
     waiting: std.VecDeque<u64>,

@@ -365,4 +365,5 @@ real-check:
             | cmp - "RESULTS-real-$name.md"
     done
     cat real/cpu-head.md <("$work/real" cpu < real/cpu-runs.txt) | cmp - RESULTS-real-cpu.md
+    cat real/alarm-head.md <("$work/real" alarms < real/alarm-runs.txt) | cmp - RESULTS-real-alarms.md
     echo "ok: the results of the real server follow from their counts"

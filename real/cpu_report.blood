@@ -31,8 +31,8 @@ priv struct Shelf {
 
 /// `None` unless there is exactly one line for each run, part and priority, and a check for each run.
 ///
-/// There are `troubles` kinds of trouble, seeds from `first`, and limiters with six `names`, of which the one at
-/// `high` has a limit of 100.
+/// There are `troubles` kinds of trouble, seeds from `first`, and limiters with six `names`, of which the one
+/// at `high` has a limit of 100.
 priv fn read_cpu(text: str, names: [str], first: u64, troubles: u64, high: u64) -> Option<Shelf> {
     let b = Shelf {
         counts: Vec.filled(troubles * 6 * RUNS * 3, Count {}), amiss: 0, asked: 0, amiss_high: 0, asked_high: 0,

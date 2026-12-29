@@ -10,7 +10,8 @@ priv const ALARM_NAMES: [str; 6] = [
     "old-gradient-20-modes", "new-gradient-20-modes", "new-gradient-20-plain",
 ]
 priv const ALARM_TITLES: [str; 6] = [
-    "Fixed 20, old", "Fixed 20, new", "Fixed 20, no modes", "Gradient, old", "Gradient, new", "Gradient, no modes",
+    "Fixed 20, old", "Fixed 20, new", "Fixed 20, no modes",
+    "Gradient, old", "Gradient, new", "Gradient, no modes",
 ]
 
 /// Reads the same lines as [[cpu_report]], but with `old-` or `new-` in front of each limiter's name.
@@ -40,10 +41,12 @@ pub fn alarm_report(text: str) -> Option<str> {
     out.push("| Critical good, during | lowest and highest seed |\n|---|---|---|---|---|---|---|---|\n")
     for entry in 0..6 {
         out.push("| ${ALARM_TITLES[entry]} | ${shown(good_share(shelf_total(b, 0, entry, RUNS, 3)))} ")
-        out.push("| ${shown(good_share(shelf_total(b, 0, entry, RUNS, 0)))} | ${spread(b, 0, entry, 0, false)} ")
+        out.push("| ${shown(good_share(shelf_total(b, 0, entry, RUNS, 0)))} ")
+        out.push("| ${spread(b, 0, entry, 0, false)} ")
         out.push("| ${shown(good_share(shelf_total(b, 0, entry, RUNS, 1)))} ")
         out.push("| ${shown(good_share(shelf_total(b, 0, entry, RUNS, 2)))} ")
-        out.push("| ${shown(critical_share(shelf_total(b, 0, entry, RUNS, 1)))} | ${spread(b, 0, entry, 1, true)} |\n")
+        out.push("| ${shown(critical_share(shelf_total(b, 0, entry, RUNS, 1)))} ")
+        out.push("| ${spread(b, 0, entry, 1, true)} |\n")
     }
     .Some(out)
 }

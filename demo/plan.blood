@@ -5,8 +5,8 @@ namespace demo
 /// The healthy backend can do 1000 requests a second.
 priv const WORKERS: u64 = 10
 priv const SERVICE_NS: u64 = 10 * MS
-/// The backend that shares its cores is like the real one in DESIGN.md: three cores and queries of about 6 ms, so
-/// 500 requests a second.
+/// The backend that shares its cores is like the real one in DESIGN.md: three cores and queries of about 6 ms,
+/// so 500 requests a second.
 priv const CORES: u64 = 3
 priv const CORE_NS: u64 = 6 * MS
 pub const QUEUE: u64 = 200
