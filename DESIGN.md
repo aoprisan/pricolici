@@ -472,11 +472,11 @@ RESULTS.md has the current modes, on the seeds and loads of the first comparison
 modes, Gradient now **wins six settings of eight** on good answers, by 0.8 to 4.3 points, loses one and ties
 one. Three things put that in proportion:
 
-- For Critical it loses six of eight, by up to 7.7 points, and ties two.
-- Fixed 20 without modes still has more good answers than Gradient with modes in seven of eight, by 0.2 to
-  7.5 points. In the other, Gradient leads by 0.3. So Gradient wins where Shedding holds Fixed back, not
+- For Critical it loses five of eight, by up to 8.4 points, and ties three.
+- Fixed 20 without modes still has more good answers than Gradient with modes in seven of eight, by 0.1 to
+  7.5 points. In the other, Gradient leads by 0.5. So Gradient wins where Shedding holds Fixed back, not
   because it finds a better limit.
-- These seeds had been run before. The later fix for a healthy service was even shaped on them, so this
+- These seeds had been run before. The later fixes for a healthy service were even shaped on them, so this
   isn't an independent test of Gradient.
 
 ### The cost to a healthy service
@@ -540,9 +540,26 @@ same as for Shedding. Before, it was always the O level, so 50. `latency_windows
 did as well or better than any wait. Never acting below P 300 did best on both the healthy service and
 Critical, and met all three criteria. Those seeds were spent on choosing, so they prove nothing.
 
-**How it will be judged.** `just pressure` runs it on seeds 401 to 420 and 880, 960, 1100 and 1350 requests/s,
+**How it was judged.** `just pressure` runs it on seeds 401 to 420 and 880, 960, 1100 and 1350 requests/s,
 none of which had been run when this was committed. 1100 is there because a mild overload is where this rule is
 most likely to fail. The criteria are the same three, against no fix, with the first at 880 and 960.
+
+**The result: all three are met.** All numbers are in [RESULTS-pressure.md](RESULTS-pressure.md).
+
+1. **Met.** Before the trouble, Gradient with modes is level with no modes at 880 requests/s (6.1 points below
+   without the fix), and 0.3 points below at 960 (it was 10.2).
+2. **Met.** Gradient wins six settings, by 1.3 to 6.0 points, and loses none. Fixed 20 ties all eight.
+3. **Met, but narrowly.** Critical falls by 1.9 points at worst with Gradient, where 2 was allowed. That is at
+   1100 requests/s, the mild overload where it was expected. Fixed 20 doesn't change.
+
+What it doesn't do:
+
+- **Against the first fix it isn't better everywhere.** At 1100 requests/s with three workers left, Critical
+  gets 2.2 points less, though only as a tie over the seeds. At 1350 it gets up to 4.4 points more.
+- **AIMD and Fixed 100 had no criteria.** AIMD gains up to 2.4 points and Critical loses up to 1.0. Fixed 100
+  loses up to 1.4 points at 1100 requests/s.
+- **A backend that is slow but refuses less than 30%** doesn't end Normal until 5% of its results are overloads.
+  A lower `enter_degraded.pressure` makes it act sooner, and costs a busy service more.
 
 Not simulated: retries, callers that use Degraded to send cheaper requests, and several limiters in front of
 one backend.
@@ -681,7 +698,5 @@ Accepted as proposed at the end of Phase 0.
 
 ## Open questions
 
-1. **How can the modes tell a busy service from an overloaded one?** Near capacity, Gradient with modes still
-   answers 2.9 points fewer than without, before anything is wrong.
-2. **Do the results hold with real threads and sockets?** The comparison is a simulation, and the adapters are
+1. **Do the results hold with real threads and sockets?** The comparison is a simulation, and the adapters are
    tested for correctness only.

@@ -36,18 +36,18 @@ good: % of requests answered within 100 ms. p99: ms. shed: % by priority.
 Fixed 20
    time  limit  mode       good    p99   shed: critical   high normal    low
    35 s     20  Normal     97.0   46.7             1.9    2.3    3.3    3.0
-   40 s     20  Shedding   27.6   85.8             4.7   77.4   79.5   82.8
-   45 s     20  Shedding   27.9   90.5             2.3   79.1   79.0   81.0
-   75 s     20  Shedding   29.2   77.9             1.7   78.5   77.1   79.9
-   80 s     20  Degraded   52.6   46.4             0.0   38.1   41.5   76.0
-   85 s     20  Degraded   87.2   49.4             0.9    1.5    1.7   38.8
+   40 s     20  Shedding   27.7   76.8             2.3   77.8   79.8   83.0
+   45 s     20  Shedding   28.1   75.3             1.0   79.2   79.1   80.9
+   75 s     20  Shedding   28.9   85.6             1.7   77.2   78.2   80.2
+   80 s     20  Degraded   56.6   45.5             0.0   31.9   35.1   75.4
+   85 s     20  Normal     88.7   49.4             0.9    1.5    1.7   33.7
    90 s     20  Normal     96.6   50.6             1.6    3.0    3.2    4.2
 ```
 
 **A well-chosen fixed limit with modes off answers the most requests.** Over 20 seeds, a fixed limit of twice
 the workers without modes gave more good answers than Gradient with modes in 7 of 8 settings. When both have
 modes on, Gradient gave more than Fixed in six, fewer in one, and tied one, but served critical requests worse
-in six.
+in five.
 
 **What modes do is protect critical work.** In the setting above, 98% of critical requests were answered in time
 during the trouble, against 41% with modes off. The price is fewer good answers overall.
@@ -56,9 +56,10 @@ during the trouble, against 41% with modes off. The price is fewer good answers 
 answers but costs critical work some when workers disappear. [RESULTS-split.md](RESULTS-split.md) shows how
 much ("only latency" is off, "both" is on).
 
-**Modes still cost a healthy service a little near capacity.** At 95% load, Gradient with modes answered 2.9
-points fewer than without, before anything went wrong. It was 10.0 before `latency_windows`, which in turn costs
-critical work up to 5.1 points under a steady overload. [RESULTS-healthy.md](RESULTS-healthy.md) has both sides.
+**Modes cost a healthy service little.** At 96% load, Gradient with modes answered 0.3 points fewer than
+without, before anything went wrong. Until the mode looked at how much is refused, it was 10.2. The price is
+paid in a mild overload, where critical work gets up to 1.9 points fewer answers.
+[RESULTS-pressure.md](RESULTS-pressure.md) has both sides.
 
 [RESULTS.md](RESULTS.md) has every number, and [DESIGN.md](DESIGN.md#the-comparison) the method, which was
 fixed before the first run, and the faults it found.
@@ -168,5 +169,6 @@ just demo 7   # the demo, with seed 7
 just results  # rewrites RESULTS.md, over 20 seeds
 just judge    # rewrites RESULTS-modes.md: the modes of Phase 3 against their first change
 just split    # rewrites RESULTS-split.md: each change of modes by itself
-just healthy  # rewrites RESULTS-healthy.md: what modes cost a healthy service
+just healthy  # rewrites RESULTS-healthy.md: the first fix for what modes cost a healthy service
+just pressure # rewrites RESULTS-pressure.md: the second fix, which is the one in use
 ```
