@@ -105,13 +105,15 @@ priv layer Shop(
     fn stop() { stopped.notify_all() }
 }
 
-/// Opens the connections, then runs the server in front of them.
+/// Opens the connections, then runs the server in front of them. Fails if a connection can't be opened.
 priv fn serve_queries(
     p: Parts, idle: std.sync.Channel<bsqlite.Database>, path: str, trouble: Trouble, part_ns: u64, rows: u64,
     began_ns: std.sync.Atomic<u64>, stopped: std.sync.WaitFlag, ready: std.sync.Channel<u16>,
-) -> bool needs { std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+) -> bool needs { std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } fails { Fault } {
     for _ in 0..MOST {
-        let db = bsqlite.Database.open(path) catch { _ => return false }
+        let db = bsqlite.Database.open(path) catch {
+            e => fail Fault { why: "opening $path: ${bsqlite.error_text(e)}" }
+        }
         match move idle.try_send(move db) {
             .Ok(_) => {}
             .Err(.Full { item }) => { bsqlite.Database.close(move item); return false }
@@ -131,7 +133,41 @@ pub fn serve_shop(
     let p = new_parts(config)?
     let idle: std.sync.Channel<bsqlite.Database> = std.sync.Channel.new(MOST)
     let began_ns: std.sync.Atomic<u64> = std.sync.Atomic.new(std.u64.MAX)
-    let ran = serve_queries(p, idle, path, trouble, part_ns, rows, began_ns, p.stopped, ready)
+    let served = try serve_queries(p, idle, path, trouble, part_ns, rows, began_ns, p.stopped, ready)
     std.sync.Channel.close_drain(move idle) { move db => bsqlite.Database.close(move db) }
-    close_parts(move p, ran)?
+    let closed = try close_parts(move p, served is .Ok(true))
+    if served is .Err(e) { fail e }
+    if closed is .Err(e) { fail e }
+}
+
+/// How many average queries three threads get through in a second, with nothing else running.
+pub fn speed(path: str) -> u64 needs { std.tasks.Tasks, std.sys.Clock, std.sys.Fs } fails { bsqlite.Error } {
+    let done: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+    let bad: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for me in 0..3 {
+            tasks.push_linear(fork {
+                if (try query_for_a_second(path, me, done)) is .Err(_) { bad.store(1, .SeqCst) }
+            })
+        }
+        for t in move tasks { std.tasks.Task.join_ok(move t) }
+    }
+    if bad.load(.SeqCst) == 1 { fail .Io }
+    done.load(.SeqCst)
+}
+
+priv fn query_for_a_second(path: str, me: u64, done: std.sync.Atomic<u64>) needs {
+    std.sys.Clock, std.sys.Fs
+} fails { bsqlite.Error } {
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    let until_ns = std.sys.Clock.now() + 1000 * demo.MS
+    let i = me * 1_000_003
+    while std.sys.Clock.now() < until_ns {
+        i += 1
+        let first = i * 7919 % (ROWS - MEAN_ROWS) + 1
+        if !ask_shop(mut db, first, first + MEAN_ROWS - 1) { fail .Io }
+        let _ = done.fetch_add(1, .SeqCst)
+    }
 }

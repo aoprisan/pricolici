@@ -34,7 +34,9 @@ priv fn play(e: demo.Entry, part_ms: u64, load: u64) -> Option<Run> needs {
 }
 
 test "the whole experiment runs, answers everything and gets every permit back" {
-    provide { std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Stdio.Capture } {
+    provide {
+        std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Stdio.Capture
+    } {
         if http.WorkerPool.max_workers() < 160 { return }
         let run = play(demo.Entry { modes: false, ..demo.FIXED }, 400, 300) ?? { assert false; return }
         assert run.broken == 0

@@ -3,11 +3,14 @@
 /// `real recovery` compares two versions.
 ///
 /// `real fill` makes the database for `real serve-cpu`, the server whose backend needs the processor, and
-/// `real drive` sends it traffic too. `real cpu` reports on those runs.
+/// `real drive` sends it traffic too, and `real speed` says how
+/// fast the machine is right now. `real cpu` reports on those runs.
 namespace real
 
 priv const USAGE: str =
-    "real serve ENTRY S MS | drive PORT ENTRY S MS LOAD SEED | sim ENTRY S MS LOAD SEED | report | recovery SEED\n     fill DB | serve-cpu DB NAME T MS | drive PORT NAME T MS LOAD SEED | cpu"
+    "real serve ENTRY S MS | drive PORT ENTRY S MS LOAD SEED | sim ENTRY S MS LOAD SEED | report | recovery SEED"
+priv const USAGE_CPU: str =
+    "real fill DB | speed DB T NAME SEED | serve-cpu DB NAME T MS | drive PORT NAME T MS LOAD SEED | cpu"
 
 /// The two algorithms, each with and without modes.
 pub fn entries() -> Vec<demo.Entry> {
@@ -123,6 +126,12 @@ priv fn fill_command(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     0
 }
 
+/// Prints a line that looks like the others: `speed SETTING NAME SEED QUERIES 0 0 0 0`.
+priv fn speed_command(a: [str]) -> u8 needs { std.tasks.Tasks, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let n = speed(a[1]) catch { e => { std.sys.Stdio.eprintln("error: ${bsqlite.error_text(e)}"); return 1 } }
+    print("speed ${a[2]} ${a[3]} ${a[4]} $n 0 0 0 0\n")
+}
+
 priv fn drive_command(a: [str]) -> u8 needs {
     std.tasks.Tasks, std.sys.Net, std.sys.Clock, std.sys.Stdio
 } {
@@ -166,6 +175,7 @@ priv fn print(text: str) -> u8 needs { std.sys.Stdio } {
 
 priv fn usage() -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln(USAGE)
+    std.sys.Stdio.eprintln(USAGE_CPU)
     2
 }
 
@@ -175,12 +185,15 @@ pub fn main() -> u8 {
         if a.len() == 4 && a[0] == "serve" { return serve_command(a) }
         if a.len() == 7 && a[0] == "drive" { return drive_command(a) }
         if a.len() == 5 && a[0] == "serve-cpu" { return serve_cpu_command(a) }
+        if a.len() == 5 && a[0] == "speed" { return speed_command(a) }
         if a.len() == 2 && a[0] == "fill" { return fill_command(a[1]) }
         if a.len() == 6 && a[0] == "sim" { return sim_command(a) }
-        if (a.len() == 1 && a[0] == "report") || (a.len() == 2 && a[0] == "recovery") {
+        if (a.len() == 1 && (a[0] == "report" || a[0] == "cpu")) || (a.len() == 2 && a[0] == "recovery") {
             let input = std.sys.Stdio.read_all_bytes(16_000_000) catch { std.sys.IoError { .. } => return 1 }
             let text = std.bytes.Bytes.into_str_lossy(move input)
-            match (if a.len() == 1 { report(text) } else { recovery(text, number(a[1]) ?? 0) }) {
+            let made = if a[0] == "report" { report(text) } else if a[0] == "cpu" { cpu_report(text) }
+                else { recovery(text, number(a[1]) ?? 0) }
+            match made {
                 .Some(text) => return print(text)
                 .None => { std.sys.Stdio.eprintln("error: the counts are malformed or incomplete"); return 1 }
             }

@@ -5,6 +5,7 @@
 set -euo pipefail
 dir=$1 name=$2 trouble=$3 seed=$4
 run=$trouble-$name-$seed
+taskset -c 0-2 "$dir/real" speed "$dir/shop.db" "$trouble" "$name" "$seed" > "$dir/counts-$run"
 taskset -c 0-2 "$dir/real" serve-cpu "$dir/shop.db" "$name" "$trouble" "$part" > "$dir/port-$run" &
 server=$!
 mkfifo "$dir/said-$run"
@@ -24,7 +25,7 @@ trap 'kill "$server" "$helper" 2>/dev/null || true' EXIT
 for _ in $(seq 200); do [ -s "$dir/port-$run" ] && break; sleep 0.05; done
 timeout $((3 * part / 1000 + 30)) taskset -c 3 \
     "$dir/real" drive "$(cat "$dir/port-$run")" "$name" "$trouble" "$part" "$load" "$seed" \
-    > "$dir/counts-$run" 2> "$dir/said-$run"
+    >> "$dir/counts-$run" 2> "$dir/said-$run"
 wait "$helper"
 # Fails if the server did, or if a permit went missing.
 wait "$server"

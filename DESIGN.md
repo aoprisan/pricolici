@@ -620,6 +620,44 @@ with them (+1.9 and +2.4, on 10 and 7 of 10 seeds). The simulator says the same 
 What this can't show: work that needs CPU, a network with delays or losses, or more than one server. Backend
 workers sleep, and callers and server share one machine.
 
+### A backend that needs the processor
+
+Sleeping workers leave out what a busy server is mostly about: threads that compete for the processor. So
+`real/` also has a backend that does real work. This plan was committed before the runs that judge it.
+
+- **Work:** each request reads a range of rows from a SQLite database of 500,000 orders, with Blood's
+  `bsqlite`, on the thread that handles it. The average query reads 12,000 rows, which takes about 3 ms of
+  one core, and the sizes vary as in the simulator.
+- **No queue and no workers.** Only the limiter decides how many queries run at once. They all share the
+  processor with the HTTP server and with the refusals.
+- **Nothing is cancelled.** A query whose caller gave up runs to its end, and its work is wasted.
+- **Trouble:** queries read three times as many rows, as when an index is lost, or the server loses two of
+  its three cores, as when a neighbour or a quota takes them.
+- **Callers** have the fourth core. Only one server runs at a time, and the limiters take turns in random order.
+- **Load:** 400 requests/s, for 10 s healthy, 10 s in trouble and 10 s healthy again.
+- **Limiters:** Fixed at 20 and Gradient, each with and without modes. Also without modes, Fixed at 6, which is
+  twice the cores, and Fixed at 100, which is far too high.
+
+**This machine's speed isn't steady.** It is a virtual machine, and the same queries on three idle cores ran
+at 420 to 1030 a second, for spells of seconds to minutes, without any stolen time showing. Practice runs at
+800 and 600 requests/s therefore overloaded a "healthy" server at times, which is why the load is 400. The
+speed is measured for a second just before each run, and reported.
+
+**The question is whether the claims from the sleeping backend carry over,** so the first three are the
+same, with the same limits. The fourth is new:
+
+1. **Modes protect Critical during trouble:** at least 10 points more, on at least 9 of 10 seeds, four times.
+2. **Modes cost good answers overall,** with Fixed at 20: fewer on at least 9 of 10 seeds, twice.
+3. **Modes cost a healthy service little:** at most 1.0 points before the trouble, with Gradient.
+4. **A sensible limit helps during trouble:** without modes, Fixed at 20 gives at least 10 points more good
+   answers than Fixed at 100, on at least 9 of 10 seeds, twice.
+
+Seeds 941 to 950 haven't been run. The runs don't count if more than 1 request in 1000 is sent over 5 ms
+late or gets no answer. This rule leaves out Fixed at 100, which can use up every connection: its late requests
+still count as due on time, and a real crowd of callers would only be harder on it.
+
+The practice runs, on seeds 801 to 805, suggest that claims 2 and 3 may well fail here.
+
 ## A slow recovery
 
 After the trouble, a Fixed limit of 20 with modes took seconds to get back to normal, in the simulation and on

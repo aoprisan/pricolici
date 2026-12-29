@@ -260,6 +260,28 @@ real-recovery: (real-recovery-at "67cfe02" "921" "recovery")
 # The same for a shorter wait only after Shedding. Rewrites RESULTS-real-after.md and real/after-runs.txt.
 real-after: (real-recovery-at "08646b8" "931" "after")
 
+# Repeats the experiment with a backend that needs the processor, and rewrites RESULTS-real-cpu.md and
+# real/cpu-runs.txt. Takes 70 minutes on 4 cores, since the server needs three of them and so runs alone.
+real-cpu:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    blood build --release real.main -o "$work/real"
+    "$work/real" fill "$work/shop.db"
+    export part=10000 load=400
+    for seed in $(seq 941 950); do
+        # In random order, so that a slow spell of the machine doesn't always hit the same limiter.
+        for t in queries cores; do
+            for n in fixed-20-modes fixed-20-plain gradient-20-modes gradient-20-plain fixed-6-plain fixed-100-plain
+            do echo "$n $t $seed"; done
+        done | shuf | while read -r run; do real/cpu-one.sh "$work" $run < /dev/null; done
+    done
+    cat "$work"/counts-* > "$work/all"
+    "$work/real" cpu < "$work/all" > "$work/tables"
+    cat real/cpu-head.md "$work/tables" > RESULTS-real-cpu.md
+    cp "$work/all" real/cpu-runs.txt
+
 [private]
 real-recovery-at new first name:
     #!/usr/bin/env bash

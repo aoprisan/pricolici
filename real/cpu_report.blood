@@ -9,23 +9,31 @@ priv const CPU_NAMES: [str; 6] = [
     "fixed-20-modes", "fixed-20-plain", "gradient-20-modes", "gradient-20-plain", "fixed-6-plain",
     "fixed-100-plain",
 ]
-priv const F: u64 = 0
-priv const F_PLAIN: u64 = 1
-priv const G: u64 = 2
-priv const G_PLAIN: u64 = 3
-priv const LOW: u64 = 4
+/// The place in that list of the limit that is far too high.
 priv const HIGH: u64 = 5
 
 priv fn cpu_spot(trouble: u64, entry: u64, seed: u64, part: u64) -> u64 {
     ((trouble * 6 + entry) * RUNS + seed) * 3 + part
 }
 
-priv struct Shelf { counts: Vec<Count>, amiss: u64, asked: u64, amiss_high: u64, asked_high: u64 }
+priv struct Shelf {
+    counts: Vec<Count>,
+    /// Requests that were sent late or got no answer, and all requests, without those of the limit of 100: it
+    /// can use up every connection, which is the server's doing.
+    amiss: u64,
+    asked: u64,
+    /// The same for the limit of 100.
+    amiss_high: u64,
+    asked_high: u64,
+    /// Queries a second that the machine could do, just before each run.
+    speeds: Vec<u64>,
+}
 
 /// `None` unless there is exactly one line for each run, part and priority, and a check for each run.
 priv fn read_cpu(text: str) -> Option<Shelf> {
     let b = Shelf {
         counts: Vec.filled(2 * 6 * RUNS * 3, Count {}), amiss: 0, asked: 0, amiss_high: 0, asked_high: 0,
+        speeds: [],
     }
     let seen: Vec<bool> = Vec.filled(b.counts.len() * 4, false)
     let checks: Vec<bool> = Vec.filled(2 * 6 * RUNS, false)
@@ -40,6 +48,7 @@ priv fn read_cpu(text: str) -> Option<Shelf> {
         for i in 3..9 { n.push(number(word[i]) ?? { return .None }) }
         if entry == 6 || n[0] < CPU_SEED || n[0] >= CPU_SEED + RUNS { return .None }
         let seed = n[0] - CPU_SEED
+        if word[0] == "speed" { b.speeds.push(n[1]); continue }
         if word[0] == "check" {
             let at = (trouble * 6 + entry) * RUNS + seed
             if checks[at] { return .None }
@@ -58,5 +67,110 @@ priv fn read_cpu(text: str) -> Option<Shelf> {
     }
     for x in seen { if !x { return .None } }
     for x in checks { if !x { return .None } }
+    if b.speeds.len() != checks.len() { return .None }
     .Some(b)
+}
+
+/// One part, or all three if `part` is 3, over one seed or, if `seed` is [[RUNS]], over all.
+priv fn shelf_total(b: Shelf, trouble: u64, entry: u64, seed: u64, part: u64) -> Count {
+    let c = Count {}
+    for s in 0..RUNS {
+        for p in 0..3 {
+            if (seed == RUNS || s == seed) && (part == 3 || p == part) {
+                include(mut c, b.counts[cpu_spot(trouble, entry, s, p)])
+            }
+        }
+    }
+    c
+}
+
+priv fn share_of(critical: bool, c: Count) -> i64 { if critical { critical_share(c) } else { good_share(c) } }
+
+/// How much better `a` does than `b`, in tenths of a point over all seeds, and on how many seeds.
+priv fn better(x: Shelf, trouble: u64, a: u64, b: u64, part: u64, critical: bool) -> (i64, u64) {
+    let ours = share_of(critical, shelf_total(x, trouble, a, RUNS, part))
+    let gain = ours - share_of(critical, shelf_total(x, trouble, b, RUNS, part))
+    let wins: u64 = 0
+    for s in 0..RUNS {
+        let ours = share_of(critical, shelf_total(x, trouble, a, s, part))
+        if ours > share_of(critical, shelf_total(x, trouble, b, s, part)) { wins += 1 }
+    }
+    (gain, wins)
+}
+
+priv fn trouble_name(t: u64) -> str { if t == 0 { "Queries" } else { "Cores" } }
+
+/// Reads the lines that `real drive` and `real speed` print for every run, and returns Markdown.
+pub fn cpu_report(text: str) -> Option<str> {
+    let b = read_cpu(text) ?? { return .None }
+    let out = "Requests sent over 5 ms late or never answered: ${b.amiss} of ${b.asked}. "
+    let enough = b.amiss * 1000 <= b.asked
+    out.push(if enough { "The runs count.\n" } else { "**Too many: these runs don't count.**\n" })
+    out.push("With the limit of 100, which can use up every connection: ")
+    out.push("${b.amiss_high} of ${b.asked_high}.\n\n")
+    let low = std.u64.MAX
+    let high: u64 = 0
+    for x in b.speeds { low = std.num.min(low, x); high = std.num.max(high, x) }
+    out.push("Just before each run, the machine could do $low to $high queries a second, ")
+    out.push("${demo.sum(b.speeds) / b.speeds.len()} on average.\n\n")
+
+    out.push("## The four claims\n\n| Claim | Where | Measured | |\n|---|---|---|---|\n")
+    for t in 0..2 {
+        for entry in [0u64, 2] {
+            let (gain, wins) = better(b, t, entry, entry + 1, 1, true)
+            out.push("| 1. Modes protect Critical during trouble | ${trouble_name(t)}, ${cpu_title(entry)} ")
+            let holds = yes(gain >= 100 && wins >= 9)
+            out.push("| ${shown(gain)} points more, on $wins of $RUNS seeds | $holds |\n")
+        }
+    }
+    for t in 0..2 {
+        let (gain, wins) = better(b, t, 1, 0, 3, false)
+        out.push("| 2. Modes cost good answers overall | ${trouble_name(t)}, Fixed 20 ")
+        out.push("| ${shown(gain)} points fewer, on $wins of $RUNS seeds | ${yes(wins >= 9)} |\n")
+    }
+    let with = Count {}
+    let without = Count {}
+    for t in 0..2 {
+        include(mut with, shelf_total(b, t, 2, RUNS, 0))
+        include(mut without, shelf_total(b, t, 3, RUNS, 0))
+    }
+    let gap = good_share(without) - good_share(with)
+    out.push("| 3. Modes cost a healthy service little | Before trouble, Gradient ")
+    out.push("| ${shown(gap)} points fewer | ${yes(gap <= 10)} |\n")
+    for t in 0..2 {
+        let (gain, wins) = better(b, t, 1, HIGH, 1, false)
+        out.push("| 4. A sensible limit helps during trouble | ${trouble_name(t)}, Fixed 20 against 100, no modes ")
+        out.push("| ${shown(gain)} points more, on $wins of $RUNS seeds | ${yes(gain >= 100 && wins >= 9)} |\n")
+    }
+
+    for t in 0..2 {
+        out.push(if t == 0 { "\n## Queries read three times as many rows\n\n" }
+            else { "\n## The server loses two of its three cores\n\n" })
+        out.push("| Limiter | Good, % | lowest and highest seed | before | during | after ")
+        out.push("| Critical good, during | lowest and highest seed |\n|---|---|---|---|---|---|---|---|\n")
+        for entry in 0..6 {
+            out.push("| ${cpu_title(entry)} | ${shown(good_share(shelf_total(b, t, entry, RUNS, 3)))} ")
+            out.push("| ${spread(b, t, entry, 3, false)}")
+            for part in 0..3 { out.push(" | ${shown(good_share(shelf_total(b, t, entry, RUNS, part)))}") }
+            out.push(" | ${shown(critical_share(shelf_total(b, t, entry, RUNS, 1)))} ")
+            out.push("| ${spread(b, t, entry, 1, true)} |\n")
+        }
+    }
+    .Some(out)
+}
+
+priv fn cpu_title(entry: u64) -> str {
+    match entry_named(CPU_NAMES[entry]) { .Some(e) => e.name(), .None => "" }
+}
+
+/// The lowest and highest share over the seeds.
+priv fn spread(b: Shelf, trouble: u64, entry: u64, part: u64, critical: bool) -> str {
+    let low: i64 = 1000
+    let high: i64 = 0
+    for s in 0..RUNS {
+        let x = share_of(critical, shelf_total(b, trouble, entry, s, part))
+        low = std.num.min(low, x)
+        high = std.num.max(high, x)
+    }
+    "${shown(low)} to ${shown(high)}"
 }
