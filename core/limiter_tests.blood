@@ -203,14 +203,14 @@ test "bad configs are refused" {
         ModeConfig { probe_slots: 0, ..m },
         ModeConfig { leave_degraded: pressed(m.leave_degraded, 0), ..m },
         ModeConfig { leave_degraded: pressed(m.leave_degraded, 101), ..m },
-        ModeConfig { leave_shedding: pressed(m.leave_shedding, 300), ..m },
+        ModeConfig { leave_shedding: pressed(m.leave_shedding, 500), ..m },
         ModeConfig { enter_degraded: pressed(m.enter_degraded, 10), ..m },
-        ModeConfig { enter_degraded: pressed(m.enter_degraded, 301), ..m },
+        ModeConfig { enter_degraded: pressed(m.enter_degraded, 501), ..m },
         ModeConfig { enter_shedding: pressed(m.enter_shedding, 1001), ..m },
     ] {
         assert refused(Config { modes: .Some(modes), ..fixed(0, 8) }) == .Some(.Modes)
     }
-    for pressure in [11u64, 300] {
+    for pressure in [11u64, 500] {
         let modes = ModeConfig { enter_degraded: pressed(m.enter_degraded, pressure), ..m }
         assert refused(Config { modes: .Some(modes), ..fixed(0, 8) }) is .None
     }

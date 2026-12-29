@@ -49,10 +49,10 @@ priv fn slow(pressure: u64) -> Signals { Signals { pressure, ..sees(0, 9000) } }
 
 test "latency counts only while requests fail or are refused" {
     let c = ModeConfig {}
-    assert next_mode(.Normal, true, true, slow(299), c) == .Normal
-    assert next_mode(.Normal, true, true, slow(300), c) == .Shedding
-    assert next_mode(.Normal, true, true, Signals { latency: .Some(2000), ..slow(300) }, c) == .Degraded
-    assert next_mode(.Degraded, true, true, slow(299), c) == .Degraded
+    assert next_mode(.Normal, true, true, slow(499), c) == .Normal
+    assert next_mode(.Normal, true, true, slow(500), c) == .Shedding
+    assert next_mode(.Normal, true, true, Signals { latency: .Some(2000), ..slow(500) }, c) == .Degraded
+    assert next_mode(.Degraded, true, true, slow(499), c) == .Degraded
     // Overloads need no pressure.
     assert next_mode(.Normal, true, true, Signals { pressure: 200, ..sees(200, 1000) }, c) == .Degraded
     // The level is the caller's choice.
@@ -507,7 +507,7 @@ test "Shedding ends after a permanent slowdown, for every algorithm" {
             let worst: u64 = 0
             for _ in 0..3000 {
                 let held = Vec.new_linear<Permit>()
-                for i in 0..60 {
+                for i in 0..120 {
                     let rank = if kind == 0 { 0 } else if kind == 1 { 1 + i % 3 } else { i % 4 }
                     match move l.acquire(now, Priority.from_rank(rank) ?? .Low) {
                         .Granted(permit) => held.push_linear(move permit)
