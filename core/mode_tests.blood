@@ -2,7 +2,9 @@
 namespace pricolici
 
 priv fn sees(overload: u64, latency: u64) -> Signals {
-    Signals { overload, pressure: 1000, latency: .Some(latency), may_worsen: true, may_improve: true }
+    Signals {
+        overload, pressure: 1000, latency: .Some(latency), high: 3, may_worsen: true, may_improve: true,
+    }
 }
 
 test "the transition table, row by row" {
@@ -58,6 +60,57 @@ test "latency counts only while requests fail or are refused" {
     assert next_mode(.Degraded, true, true, slow(9), c) == .Normal
     assert next_mode(.Shedding, true, true, slow(100), c) == .Shedding
     assert next_mode(.Shedding, true, true, slow(99), c) == .Degraded
+}
+
+test "high latency must last to end Normal, but not in Degraded, and overloads don't wait" {
+    let c = ModeConfig {}
+    for high in 1..3 {
+        assert next_mode(.Normal, true, true, Signals { high, ..slow(1000) }, c) == .Normal
+        assert next_mode(.Degraded, true, true, Signals { high, ..slow(1000) }, c) == .Shedding
+        assert next_mode(.Normal, true, true, Signals { high, ..sees(50, 9000) }, c) == .Degraded
+        assert next_mode(.Normal, true, true, Signals { high, ..sees(300, 1000) }, c) == .Shedding
+    }
+    assert next_mode(.Normal, true, true, slow(1000), c) == .Shedding
+    let hasty = ModeConfig { latency_windows: 1 }
+    assert next_mode(.Normal, true, true, Signals { high: 1, ..slow(1000) }, hasty) == .Shedding
+}
+
+test "only windows with evidence count towards lasting latency, and one good window starts again" {
+    let c = ModeConfig {}
+    let two = Signals { high: 2, ..sees(0, 2000) }
+    assert next_high(two, c) == 3
+    assert next_high(Signals { latency: .Some(1999), ..two }, c) == 0
+    assert next_high(Signals { pressure: 49, ..two }, c) == 0
+    assert next_high(Signals { latency: .None, ..two }, c) == 2
+    assert next_high(Signals { may_worsen: false, ..two }, c) == 2
+    assert next_high(Signals { high: std.u64.MAX, ..two }, c) == std.u64.MAX
+}
+
+/// One window in which the limiter is full, refuses requests, and answers after `wait_ns`.
+priv fn full(mut l: Limiter, now_ns: u64, wait_ns: u64) -> u64 {
+    let held = take(mut l, now_ns, 80)
+    finish(mut l, move held, now_ns + wait_ns, .Success)
+    tick(mut l, now_ns + wait_ns + 1)
+    now_ns + wait_ns + 1
+}
+
+test "a burst of slow answers leaves the mode alone, and a third slow window in a row doesn't" {
+    let l = Limiter.new(modal(.Fixed))?
+    let now: u64 = 0
+    for _ in 0..20 { now = full(mut l, now, MS) }
+    for _ in 0..5 {
+        now = full(mut l, now, 20 * MS)
+        now = full(mut l, now, 20 * MS)
+        assert l.high == 2
+        assert l.mode() == .Normal
+        for _ in 0..20 { now = full(mut l, now, MS) }
+        assert l.high == 0
+    }
+    for _ in 0..2 { now = full(mut l, now, 20 * MS) }
+    assert l.mode() == .Normal
+    now = full(mut l, now, 20 * MS)
+    assert l.mode() != .Normal
+    close_early(move l)
 }
 
 test "pressure is what failed or was refused" {
@@ -231,6 +284,7 @@ priv fn any_modes(mut t: std.Tape) -> ModeConfig {
         enter_shedding: Threshold { overload: overload[3], latency: latency[3] },
         min_dwell_ns: if t.bool() { t.uint_span(0, 100) } else { t.uint_span(0, LATENCY_CEILING) },
         probe_slots: t.uint_span(1, 3),
+        latency_windows: t.uint_span(1, 4),
         gradual_shedding: t.bool(),
     }
 }
@@ -252,7 +306,9 @@ priv fn on_the_edge(mut t: std.Tape, c: ModeConfig) -> Signals {
         2 => c.enter_shedding
         _ => c.leave_shedding
     }
-    if t.bool() { sees(level.overload - t.pick(2), 1000) } else { sees(0, level.latency - t.pick(2)) }
+    let high = t.uint_span(0, 4)
+    if t.bool() { return Signals { high, ..sees(level.overload - t.pick(2), 1000) } }
+    Signals { high, ..sees(0, level.latency - t.pick(2)) }
 }
 
 test "a steady signal on a threshold never makes the mode turn back" {

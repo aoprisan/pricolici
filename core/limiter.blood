@@ -64,6 +64,8 @@ pub linear struct Limiter {
     priv refused: u64,
     /// In Shedding, how much work that isn't critical may be in flight.
     priv room: u64,
+    /// How many windows in a row latency has been high.
+    priv high: u64,
     priv in_flight: [u64; 4],
     priv sheds: [[u64; 4]; 4],
 }
@@ -89,6 +91,7 @@ pub fn Limiter.new(config: Config) -> Limiter fails { ConfigError } {
         mode_ns: 0,
         refused: 0,
         room: 0,
+        high: 0,
         in_flight: [0; 4],
         sheds: [[0; 4]; 4],
     }
@@ -153,9 +156,12 @@ priv fn close_window(mut l: Limiter) {
             overload: overload_share(w),
             pressure: pressure_of(w, l.refused),
             latency,
+            high: l.high,
             may_worsen: w.results >= l.window_config.min_samples || is_busy(w, limit),
             may_improve: resting,
         }
+        l.high = next_high(signals, c)
+        signals.high = l.high
         if l.mode == .Shedding { l.room = next_room(l.room, limit, signals, c) }
         next_mode(l.mode, l.mode_ns >= c.min_dwell_ns, !c.gradual_shedding || l.room >= limit, signals, c)
     } else {

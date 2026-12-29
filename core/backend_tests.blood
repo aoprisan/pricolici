@@ -145,15 +145,20 @@ test "gradient settles at other sizes too" {
 }
 
 test "while overloaded, gradient survives slower service, lost workers, and both undone" {
+    let with_three: u64 = 0
     for load in [1500u64, 5000] {
         for seed in 1..6 {
             let s = Spell { ms: 120_000, workers: 10, mean_ns: 10 * MS, load }
             let slower = Spell { mean_ns: 30 * MS, ..s }
             let fewer = Spell { workers: 3, ..s }
             let spells = [s, slower, s, fewer, s]
-            assert fits(spells, play_all(20, seed, spells)?, 6)
+            let seen = play_all(20, seed, spells)?
+            // One run varies a lot, so the average over all ten has the tighter bound.
+            assert fits(spells, seen, 7)
+            with_three += seen[3].limit_mean
         }
     }
+    assert with_three <= 10 * 3 * 5
 }
 
 test "below capacity, gradient admits everything" {

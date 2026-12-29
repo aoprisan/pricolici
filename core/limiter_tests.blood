@@ -197,6 +197,8 @@ test "bad configs are refused" {
         ModeConfig { enter_shedding: level(300, 1_000_001), ..m },
         ModeConfig { min_dwell_ns: LATENCY_CEILING + 1, ..m },
         ModeConfig { probe_slots: 0, ..m },
+        ModeConfig { latency_windows: 0, ..m },
+        ModeConfig { latency_windows: 1001, ..m },
     ] {
         assert refused(Config { modes: .Some(modes), ..fixed(0, 8) }) == .Some(.Modes)
     }

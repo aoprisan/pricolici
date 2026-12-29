@@ -10,6 +10,8 @@ priv struct Signals {
     pressure: u64,
     /// Recent latency, in thousandths of the baseline. `None` if the window measured no latency.
     latency: Option<u64>,
+    /// How many windows in a row latency has been high, this one included. [[next_high]] counts them.
+    high: u64,
     /// Whether there is enough evidence to get worse. One timeout on an idle service isn't.
     may_worsen: bool,
     /// Whether there is enough evidence to get better. A drain test lowers latency on purpose, so its
@@ -41,7 +43,18 @@ priv fn latency_ratio(recent_ns: u64, baseline: u64) -> u64 {
 /// High latency alone isn't an overload. If the answers still arrive and nobody is turned away, there is
 /// nothing to protect, and refusing work would only do harm.
 priv fn reaches(s: Signals, t: Threshold) -> bool {
-    s.overload >= t.overload || ((s.latency ?? 0) >= t.latency && s.pressure >= t.overload)
+    s.overload >= t.overload || is_slow(s, t)
+}
+
+priv fn is_slow(s: Signals, t: Threshold) -> bool {
+    (s.latency ?? 0) >= t.latency && s.pressure >= t.overload
+}
+
+/// How many windows in a row latency has been high under pressure, counting this one. A window without
+/// enough evidence neither counts nor breaks the row.
+priv fn next_high(s: Signals, c: ModeConfig) -> u64 {
+    if s.latency is .None || !s.may_worsen { return s.high }
+    if is_slow(s, c.enter_degraded) { std.u64.saturating_add(s.high, 1) } else { 0 }
 }
 
 /// In Shedding, how much work that isn't critical may be in flight after this window.
@@ -64,11 +77,15 @@ priv fn first_room(limit: u64, c: ModeConfig) -> u64 {
 /// The mode after a window. `open` says whether Shedding may end: gradual Shedding first gives back all of the
 /// limit. `dwelt` says whether the current mode has lasted `min_dwell_ns`.
 ///
-/// Getting worse is immediate. Getting better takes one step at a time, and waits.
+/// Getting worse is immediate, except that latency must last before it can end Normal. A burst makes latency
+/// high for a window or two even when the backend is healthy. CoDel also waits for delay to persist. In
+/// Degraded, something is known to be wrong. Getting better takes one step at a time, and waits.
 priv fn next_mode(mode: Mode, dwelt: bool, open: bool, s: Signals, c: ModeConfig) -> Mode {
     if s.may_worsen {
-        if reaches(s, c.enter_shedding) { return .Shedding }
-        if mode == .Normal && reaches(s, c.enter_degraded) { return .Degraded }
+        let now = s
+        if mode == .Normal && s.high < c.latency_windows { now.latency = .None }
+        if reaches(now, c.enter_shedding) { return .Shedding }
+        if mode == .Normal && reaches(now, c.enter_degraded) { return .Degraded }
     }
     if !dwelt || !s.may_improve { return mode }
     match mode {
