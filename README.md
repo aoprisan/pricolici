@@ -39,15 +39,15 @@ Fixed 20
    40 s     20  Shedding   27.7   76.8             2.3   77.8   79.8   83.0
    45 s     20  Shedding   28.1   75.3             1.0   79.2   79.1   80.9
    75 s     20  Shedding   28.9   85.6             1.7   77.2   78.2   80.2
-   80 s     20  Degraded   56.6   45.5             0.0   31.9   35.1   75.4
-   85 s     20  Normal     88.7   49.4             0.9    1.5    1.7   33.7
+   80 s     20  Shedding   60.0   44.8             0.2   32.2   35.4   63.4
+   85 s     20  Normal     96.3   51.1             1.3    2.6    3.9    4.6
    90 s     20  Normal     96.6   50.6             1.6    3.0    3.2    4.2
 ```
 
 **A well-chosen fixed limit with modes off answers the most requests.** Over 20 seeds, a fixed limit of twice
-the workers without modes gave more good answers than Gradient with modes in 7 of 8 settings. When both have
+the workers without modes gave more good answers than Gradient with modes in 6 of 8 settings. When both have
 modes on, Gradient gave more than Fixed in six, fewer in one, and tied one, but served critical requests worse
-in five.
+in six.
 
 **What modes do is protect critical work.** In the setting above, 98% of critical requests were answered in time
 during the trouble, against 41% with modes off. The price is fewer good answers overall.
@@ -60,6 +60,11 @@ much ("only latency" is off, "both" is on).
 without, before anything went wrong. Until the mode looked at how much is refused, it was 10.2. The price is
 paid in a mild overload, where critical work gets up to 1.9 points fewer answers.
 [RESULTS-pressure.md](RESULTS-pressure.md) has both sides.
+
+**Modes slow down recovery.** At 840 requests/s, in the 10 s after seven of ten workers came back, a limit
+of 20 with modes answered 79% in time, against 98% before the trouble. Until Degraded got a shorter wait
+after Shedding, it was 73%. That helped Fixed every time, but Gradient only when workers disappear.
+[DESIGN.md](DESIGN.md#a-slow-recovery) has the details.
 
 **A real HTTP server agrees with the simulation.** With real sockets and threads at 900 requests/s, modes gave
 critical requests 29 to 57 points more good answers during the trouble, and cost a limit of 20 about 6 points
@@ -176,5 +181,8 @@ just judge    # rewrites RESULTS-modes.md: the modes of Phase 3 against their fi
 just split    # rewrites RESULTS-split.md: each change of modes by itself
 just healthy  # rewrites RESULTS-healthy.md: the first fix for what modes cost a healthy service
 just pressure # rewrites RESULTS-pressure.md: the second fix, which is the one in use
+just recovery # rewrites RESULTS-recovery.md: a shorter wait in Degraded, which cost too much
+just after    # rewrites RESULTS-after.md: a shorter wait only after Shedding, which is in use
 just real     # rewrites RESULTS-real.md: a real server, for 5 minutes, with other numbers each time
+just real-after # rewrites RESULTS-real-after.md: recovery on the real server, for 5 minutes
 ```

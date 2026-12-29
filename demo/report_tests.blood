@@ -161,3 +161,20 @@ test "a shorter wait is held to each criterion" {
     assert recovery(text, AFTER_LOADS) is .None
     assert recovery("", RECOVERY_LOADS) is .None
 }
+
+test "the counts split a run by when its requests arrived" {
+    // A low load, to be quick.
+    let first = (counts(.Fewer, 20, 1)?).lines()[0].clone()
+    let word: Vec<str> = []
+    for w in first.split(" ") { word.push(w.clone()) }
+    let early: u64 = 0
+    let after: u64 = 0
+    let traffic = traffic_for(1, 20)
+    for a in traffic {
+        if a.at_ns < 40_000 * MS { early += 1 }
+        if a.at_ns >= 80_000 * MS && a.at_ns < 90_000 * MS { after += 1 }
+    }
+    assert number(word[4]) == .Some(traffic.len())
+    assert number(word[8]) == .Some(early)
+    assert number(word[10]) == .Some(after) && after > 0
+}

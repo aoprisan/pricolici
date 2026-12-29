@@ -470,13 +470,13 @@ exactly the results of "only latency", or of "both" with the setting on.
 ### With the current default
 
 RESULTS.md has the current modes, on the seeds and loads of the first comparison. Against Fixed 20, both with
-modes, Gradient now **wins six settings of eight** on good answers, by 0.8 to 4.3 points, loses one and ties
+modes, Gradient now **wins six settings of eight** on good answers, by 0.9 to 4.1 points, loses one and ties
 one. Three things put that in proportion:
 
-- For Critical it loses five of eight, by up to 8.4 points, and ties three.
-- Fixed 20 without modes still has more good answers than Gradient with modes in seven of eight, by 0.1 to
-  7.5 points. In the other, Gradient leads by 0.5. So Gradient wins where Shedding holds Fixed back, not
-  because it finds a better limit.
+- For Critical it loses six of eight, by up to 8.1 points, and ties two.
+- Fixed 20 without modes still has more good answers than Gradient with modes in six of eight, by 0.4 to 7.4
+  points. In the others, Gradient leads by 0.3 and 0.7. So Gradient wins where Shedding holds Fixed back,
+  not because it finds a better limit.
 - These seeds had been run before. The later fixes for a healthy service were even shaped on them, so this
   isn't an independent test of Gradient.
 
@@ -692,6 +692,40 @@ are. `just after` uses seeds 601 to 620 and 580, 840, 970 and 1450 requests/s, a
 931 to 940, none of which had been run. On the seeds spent on choosing, Gradient's gain after the trouble
 was only 2.0 points, so the first criterion may fail for it.
 
+**The result: Fixed 20 meets everything, and Gradient misses the first criterion.** The numbers are in
+[RESULTS-after.md](RESULTS-after.md) and [RESULTS-real-after.md](RESULTS-real-after.md).
+
+1. **Met by Fixed 20,** with 4.3 points more after the trouble. **Not met by Gradient:** 1.1 points, where
+   2.0 was needed. Neither loses a setting.
+2. **Met.** Fixed 20 wins all eight settings, by up to 0.5 points. Gradient ties all eight.
+3. **Met.** Critical loses 0.3 points at worst with Fixed 20, and 0.1 with Gradient.
+
+On the real server both claims hold, with 4.6 points more after the trouble and 0.3 fewer for Critical. But
+**Gradient got worse there when service slows:** 93.5% good after the trouble instead of 97.8%, on all ten
+seeds. The simulator says the same for that traffic.
+
+**Why.** Gradient cuts its limit, so Degraded can be enough to hold a slow backend, and Shedding may end
+early in the trouble. The quick wait then leads back to Normal while the trouble lasts. Degraded returns,
+now for the full 5 s, which can end later than it would have. So the length of the trouble matters. Measured
+afterwards, on seeds 1 to 20, 700 and 900 requests/s and 16 lengths from 4 to 30 s, the change in good
+answers in the 10 s after it:
+
+| Limiter | Trouble | Mean of all lengths, points | Worst length | At 10 s, as on the server |
+|---|---|---|---|---|
+| Fixed 20 | Slower | +4.3 and +5.0 | +2.3 | +2.3 and +4.0 |
+| Fixed 20 | Fewer | +6.1 and +5.8 | +5.6 | +6.0 and +5.9 |
+| Gradient | Slower | +0.2 and -0.2 | -6.1 | -6.1 and -3.9 |
+| Gradient | Fewer | +2.8 and +2.5 | -2.6 | +1.6 and +1.8 |
+
+**It stays the default,** although it missed a criterion: it helps Fixed at every length, costs Critical next to
+nothing, and for Gradient it helps or evens out. `recovery_dwell_ns: 5_000_000_000` turns it off, which may suit
+Gradient in front of a backend that tends to slow down for about 10 s. It wasn't tuned further, since that would
+fit the rule to these tests.
+
+**What is left of the slow recovery.** With Fixed 20 and three workers left, 79% of requests are answered in
+time in those 10 s at 840 requests/s, instead of 73%. Most of the rest is Shedding's 5 s, which protects
+Critical.
+
 ## What the compiler does and doesn't enforce
 
 Tried on 0.0.25, from a separate package:
@@ -823,6 +857,8 @@ Accepted as proposed at the end of Phase 0.
    one change, which failed two of its three criteria. The numbers are under "Telling the two changes apart".
 9. **Latency can end Normal only when 30% of requests fail or are refused.** A first fix made it last three
    windows instead, which failed two of its three criteria. The numbers are under "Busy or overloaded".
+10. **Degraded has a shorter wait after Shedding.** A shorter wait in all of Degraded failed a criterion,
+    and this one missed one for Gradient. The numbers are under "A slow recovery".
 
 ## Open questions
 
