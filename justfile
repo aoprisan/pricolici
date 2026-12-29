@@ -5,7 +5,7 @@ export PATH := env("HOME") / ".blood/bin:" + env("PATH")
 default: all
 
 # Everything that decides whether a change is done.
-all: check test lint refusals
+all: check test lint refusals real-check
 
 check:
     blood check --all-errors

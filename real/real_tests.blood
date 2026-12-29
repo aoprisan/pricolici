@@ -65,14 +65,14 @@ priv fn sample(real_good: (u64, u64, u64, u64) -> u64, amiss: u64) -> str {
 }
 
 test "the report finds each claim that holds and each that doesn't" {
-    // With modes: Critical gets 60 and the others 44, so 48 of 100 in all.
+    // During the trouble, with modes: Critical gets 60 and the others 44, so 48 of 100 in all.
     let good = sample({ e, _, part, rank =>
-        if part == 1 && e % 2 == 0 { if rank == 0 { 60 } else { 44 } } else { 50 }
+        if part == 1 && e % 2 == 0 { if rank == 0 { 60 } else { 44 } } else if part == 0 { 51 } else { 50 }
     }, 1)
     let text = report(good) ?? ""
     assert text.contains("late or never answered: 80 of 80000. The runs count.")
     assert text.contains("| Slower, Fixed 20 | 10.0 points more, on 10 of 10 seeds | holds |")
-    assert text.contains("| Fewer, Fixed 20 | 0.7 points fewer, on 10 of 10 seeds | holds |")
+    assert text.contains("| Fewer, Fixed 20 | 0.6 points fewer, on 10 of 10 seeds | holds |")
     assert text.contains("Gradient | 0.0 points fewer | holds |")
     assert text.contains("24 numbers | at most 2.0 points apart | holds |")
     assert text.contains("8 numbers | at most 10.0 points apart | holds |")
@@ -92,5 +92,6 @@ test "the report finds each claim that holds and each that doesn't" {
 
     assert report("") is .None
     assert report("$good$good") is .None
+    assert report("${good}sim slower 0 ${FIRST_SEED} 0 0 100 50 0\n") is .None
     assert report(good.replace("check fewer 3 ${FIRST_SEED} 1 0 1000 0 0\n", "")) is .None
 }

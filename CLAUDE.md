@@ -32,11 +32,15 @@ An adaptive concurrency limiter library for Blood. Read DESIGN.md before changin
   commit whatever it says. `just judge`, `just split`, `just healthy` and `just pressure` compare fixed
   commits, so they only change with `demo/`. `just split-control` fails once the core decides differently
   from what they judged.
+- `real/` runs the experiment with a real HTTP server. `just real` takes 5 minutes on an idle machine and gives
+  other numbers each time, so don't run it again to get better ones. If you do rerun it, commit what it says.
+  `just real-check` checks RESULTS-real.md against the counts in `real/runs.txt`.
 
 ## Done means
 
 `blood check --all-errors && blood test && blood lint`, with the real summary lines shown. `just`
-runs all three, plus the purity search and the compile-fail cases in `refusals/`.
+runs all three, plus the purity search and the compile-fail cases in `refusals/`
+and `real-check`.
 
 ## Phases: stop after each for review
 

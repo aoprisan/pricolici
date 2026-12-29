@@ -1,8 +1,8 @@
 # Design
 
 Status: all six phases are built: permits, priorities, the snapshot, windows, the Fixed, AIMD and Gradient
-algorithms, modes, the simulator and demo, the shared limiter and the HTTP adapter. Numbers marked
-*provisional* are starting points that nobody has measured.
+algorithms, modes, the simulator and demo, the shared limiter, the HTTP adapter and an experiment with a
+real server. Numbers marked *provisional* are starting points that nobody has measured.
 
 ## API
 
@@ -599,6 +599,22 @@ chosen after them. They matched claims 1 to 3. For claim 4, they showed that Gra
 one of two places when workers disappear: the same traffic gave Critical 74% in one run and 97% in three
 others, where the simulator said 77%. So that part of claim 4 may well fail.
 
+**The result: all four hold, everywhere they were checked.** The tables are in
+[RESULTS-real.md](RESULTS-real.md). No request went unanswered, and 62 of 2,164,464 were sent over 5 ms late.
+
+- With modes, Critical got 29 to 57 points more good answers during the trouble, on all ten seeds each time.
+- Modes cost Fixed at 20 5.9 and 6.7 points of good answers overall. Part of that is a slow recovery: in the
+  10 s after the trouble it answered 83% and 86% in time, against 96% without modes.
+- They cost a healthy Gradient 0.1 points.
+- The simulator was at most 3.1 points off for all requests, and 0.9 for Critical during the trouble. Those are
+  averages over ten seeds. Single runs differ much more: Gradient's Critical, with three workers left, ranged
+  from 75.5% to 98.6% on the server.
+
+**Not among the claims,** and so weaker evidence: with modes, Gradient gave more good answers overall than Fixed
+at 20 (+4.7 points on 9 of 10 seeds when service slows, +3.5 on 10 of 10 when workers disappear), but served
+Critical worse during the trouble (by 4.0 and 7.3 points). Fixed at 20 without modes gave more than Gradient
+with them (+1.9 and +2.4, on 10 and 7 of 10 seeds). The simulator says the same of all three.
+
 What this can't show: work that needs CPU, a network with delays or losses, or more than one server. Backend
 workers sleep, and callers and server share one machine.
 
@@ -736,5 +752,5 @@ Accepted as proposed at the end of Phase 0.
 
 ## Open questions
 
-1. **Do the results hold with real threads and sockets?** The comparison is a simulation, and the adapters are
-   tested for correctness only.
+1. **Do the results hold in production?** They hold with a real server and threads on one machine, at one load,
+   with a backend that sleeps. Backends that need CPU, real networks and real traffic are untested.

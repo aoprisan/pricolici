@@ -20,8 +20,8 @@ function that consumes it (`close(move x)`, `send(move x)`), or return it
 So does returning early while holding one, releasing one twice, or making one up. `just refusals`
 [checks each case](refusals).
 
-**Pre-alpha, but all six phases are built.** Blood is pre-alpha too. All evidence here comes from simulation,
-not production traffic.
+**Pre-alpha, but all six phases are built.** Blood is pre-alpha too. The evidence here comes from simulation
+and from a real HTTP server on one machine, not from production traffic.
 
 ## The demo
 
@@ -61,8 +61,13 @@ without, before anything went wrong. Until the mode looked at how much is refuse
 paid in a mild overload, where critical work gets up to 1.9 points fewer answers.
 [RESULTS-pressure.md](RESULTS-pressure.md) has both sides.
 
-[RESULTS.md](RESULTS.md) has every number, and [DESIGN.md](DESIGN.md#the-comparison) the method, which was
-fixed before the first run, and the faults it found.
+**A real HTTP server agrees with the simulation.** With real sockets and threads at 900 requests/s, modes gave
+critical requests 29 to 57 points more good answers during the trouble, and cost a limit of 20 about 6 points
+overall. On average the simulator was within 3.1 points of the server. The backend sleeps instead of
+computing, and it all runs on one machine. [RESULTS-real.md](RESULTS-real.md) has the numbers.
+
+[RESULTS.md](RESULTS.md) has every simulated number, and [DESIGN.md](DESIGN.md#the-comparison) the method,
+which was fixed before the first run, and the faults it found.
 
 ## The name
 
@@ -164,11 +169,12 @@ provide { MyHandler, ByPath, std.sys.Clock.Live } {
 Needs Blood 0.0.25, Clang 16+ and [just](https://github.com/casey/just).
 
 ```sh
-just          # check, test, lint and refusals
+just          # check, test, lint, refusals and real-check
 just demo 7   # the demo, with seed 7
 just results  # rewrites RESULTS.md, over 20 seeds
 just judge    # rewrites RESULTS-modes.md: the modes of Phase 3 against their first change
 just split    # rewrites RESULTS-split.md: each change of modes by itself
 just healthy  # rewrites RESULTS-healthy.md: the first fix for what modes cost a healthy service
 just pressure # rewrites RESULTS-pressure.md: the second fix, which is the one in use
+just real     # rewrites RESULTS-real.md: a real server, for 5 minutes, with other numbers each time
 ```
