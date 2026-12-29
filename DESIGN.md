@@ -745,6 +745,43 @@ queries that take three times as long as the trouble. The claims, for Fixed 20 a
 The runs count if at most 1 request in 1000 is late or unanswered. None of these seeds had been run when
 this was committed.
 
+**The result in the simulator: 11 of 12 criteria are met.** All numbers are in
+[RESULTS-alarms.md](RESULTS-alarms.md).
+
+- **Not met:** on shared cores at 410 requests/s, Gradient with modes is still 1.6 points below Gradient
+  without. It was 5.3.
+- Fixed 20 gains good answers in all eight settings on shared cores, by 0.8 to 3.7 points. Neither it nor
+  Gradient loses any, on either backend.
+- Critical falls by 1.9 points at worst, just inside the limit: Gradient in front of a queue.
+
+**The result on the real server: it helps, but 4 of the 6 checks fail.** All numbers are in
+[RESULTS-real-alarms.md](RESULTS-real-alarms.md). The runs count: 24 of 720,354 requests were late or
+unanswered.
+
+1. **Not met.** Before the trouble Fixed 20 gains 5.5 points, but on 8 of 10 seeds, not 9. Gradient gains
+   1.1, on 6.
+2. **Not met.** Modes still cost a healthy Fixed 20 2.5 points and Gradient 6.0.
+3. **Met.** Critical loses 0.1 and 1.3 points during the trouble.
+
+The machine was slower than for the last experiment, 496 queries a second instead of 603, so the load was
+about 80% of what it could do, and more in slow spells. That is where the simulator shows Gradient still
+paying.
+
+**What is left is the other signal.** With the old seeds and shared cores at 450 requests/s, Gradient got
+91.6% good answers before the trouble with modes, and 96.7% without. When latency under pressure could no
+longer end Normal, it got 96.4%. So that rule causes the remaining false alarms, at least there. Raising the
+level of overloads further changes nothing. Dropping the rule is not done here: Critical paid for it in
+those runs, by up to 1.1 points, and it hasn't been judged.
+
+**Why the change stays, though most checks on the real server fail:** in the judged runs neither main
+limiter lost good answers in any setting, good answers rise on shared cores in both the simulator and the
+server, and Critical keeps nearly all its protection. What it costs:
+
+- **Critical, when a queued backend slows down.** In [RESULTS.md](RESULTS.md), where service time triples,
+  Gradient gives Critical 2.5 to 4.3 points less during the trouble than before, and AIMD 1.9 to 3.3. Over
+  the whole run that is within criterion 3. A lower `enter_degraded.overload` undoes it.
+- **A limit that is far too high.** Fixed at 100 loses up to 7.0 points of good answers when overloaded.
+
 ## A slow recovery
 
 After the trouble, a Fixed limit of 20 with modes took seconds to get back to normal, in the simulation and on

@@ -5,10 +5,17 @@ needs.
 
 ## Unreleased
 
-No change to the packages. A test with a backend that needs the processor corrects two things said about 0.1.0:
+- **Fewer false alarms.** Normal now ends at 20% overloads in a window, not 5%
+  (`ModeConfig.enter_degraded.overload` is 200, not 50). A healthy service whose requests share cores has a few
+  timeouts whenever a burst arrives. It helps a Fixed limit most. Critical work gets up to 4.3 points fewer good
+  answers with Gradient while a queued backend is slow. Set it to 50 for the old behaviour.
+- A config that sets `enter_shedding.overload` to 200 or less must now set `enter_degraded.overload` too, or
+  it is refused.
 
-- Modes can cost a healthy service much more than the simulation showed: 6.0 points of good answers, nearly all
-  of them Low priority.
+A test with a backend that needs the processor also corrects two things said about 0.1.0:
+
+- Modes can cost a healthy service much more than the simulation showed: 6.0 points of good answers with
+  Gradient, nearly all of them Low priority. The change above doesn't cure that.
 - Gradient without modes can answer more requests than a well-chosen fixed limit. It did in both settings
   here, and in four of eight in the simulation.
 

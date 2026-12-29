@@ -207,11 +207,12 @@ against 41% without modes. The price is fewer good answers overall.
 recover more slowly still when the trouble lasts about 10 s: [DESIGN.md](DESIGN.md#only-after-shedding) says
 why.
 
-**Modes can cost a healthy service a lot when the work needs the processor.** With queries on a real
-database, Gradient answered 6.0 points fewer with modes than without before any trouble, nearly all of it
-Low priority. The limiter takes short bursts for trouble. In the simulation the cost was 0.3 points
-([RESULTS-pressure.md](RESULTS-pressure.md)), so measure your own service, and set `modes: .None` if
-critical work doesn't need the protection.
+**Modes can cost a healthy service a lot when the work needs the processor.** The limiter takes short bursts
+for trouble, and refuses mostly Low priority. With queries on a real database, Gradient answered 6.0 points
+fewer with modes than without before any trouble, and Fixed 2.5
+([RESULTS-real-alarms.md](RESULTS-real-alarms.md)). That is after a [fix](DESIGN.md#false-alarms) that
+helped Fixed more than Gradient. In front of a backend that waits instead, the cost was 0.3 points at 96% load.
+So measure your own service, and set `modes: .None` if critical work doesn't need the protection.
 
 **`gradual_shedding: true`** lets some other work into Shedding. That gives more good answers, but costs
 critical work some when workers disappear ([RESULTS-split.md](RESULTS-split.md): "both" has it on, "only
