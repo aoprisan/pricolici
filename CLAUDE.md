@@ -29,8 +29,8 @@ An adaptive concurrency limiter library for Blood. Read DESIGN.md before changin
   and demo in `demo/`. The pin stays in `workspace.blood`:
   0.0.25 refuses `toolchain` in a member's manifest.
 - `just results` rewrites RESULTS.md. Run it after any change to the core that could alter decisions, and
-  commit whatever it says. `just judge` and `just split` compare fixed commits, so they only change with
-  `demo/`. `just split-control` fails once the core decides differently from what they judged.
+  commit whatever it says. `just judge`, `just split` and `just healthy` compare fixed commits, so they only
+  change with `demo/`. `just split-control` fails once the core decides differently from what they judged.
 
 ## Done means
 

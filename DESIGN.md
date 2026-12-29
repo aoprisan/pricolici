@@ -468,13 +468,14 @@ exactly the results of "only latency", or of "both" with the setting on.
 ### With the current default
 
 RESULTS.md has the current modes, on the seeds and loads of the first comparison. Against Fixed 20, both with
-modes, Gradient now **wins six settings of eight** on good answers, by 0.1 to 3.8 points, loses one and ties
+modes, Gradient now **wins six settings of eight** on good answers, by 0.8 to 4.3 points, loses one and ties
 one. Three things put that in proportion:
 
-- For Critical it loses seven of eight, by up to 7.2 points.
-- Fixed 20 without modes still has more good answers than Gradient with modes in all eight, by 0.6 to 7.5
-  points. So Gradient wins where Shedding holds Fixed back, not because it finds a better limit.
-- These seeds had been run before. The default was chosen on other seeds, and to protect Critical, but this
+- For Critical it loses six of eight, by up to 7.7 points, and ties two.
+- Fixed 20 without modes still has more good answers than Gradient with modes in seven of eight, by 0.2 to
+  7.5 points. In the other, Gradient leads by 0.3. So Gradient wins where Shedding holds Fixed back, not
+  because it finds a better limit.
+- These seeds had been run before. The later fix for a healthy service was even shaped on them, so this
   isn't an independent test of Gradient.
 
 ### The cost to a healthy service
@@ -493,13 +494,29 @@ of RESULTS.md, Critical's good answers from Gradient during the trouble (1500 re
 from 76.4% to 55.9%. Gradient keeps pulling latency down, so even in trouble it is high only in short spells.
 In Degraded something is already known to be wrong, so there latency acts at once. That gave 77.1%.
 
-**How it will be judged.** `just healthy` compares the versions before and after, on seeds 301 to 320 and 500,
-800, 950 and 1300 requests/s, none of which had been run when this was committed. It works if all three hold:
+**How it was judged.** `just healthy` compares the versions before and after, on seeds 301 to 320 and 500,
+800, 950 and 1300 requests/s, none of which had been run when this was committed. It was to count as fixed
+if all three held:
 
 1. Before the trouble, at 800 and at 950 requests/s, Gradient with modes is at most 1 point below Gradient
    without.
 2. Fixed 20 and Gradient each lose good answers in at most one setting of eight, over the whole run.
 3. Critical's good answers fall by at most 2 points in any setting, for Fixed 20 and for Gradient.
+
+**The result: it helps, but it failed two of the three.** All numbers are in
+[RESULTS-healthy.md](RESULTS-healthy.md).
+
+1. **Met at 800, not met at 950 requests/s.** There the gap shrank from 10.0 points to 2.9. A log of 8 healthy
+   runs at 950 shows the same cause as before, only rarer: so near capacity, a natural queue can last three
+   windows.
+2. **Met.** Gradient wins five settings and loses none, by up to 4.6 points. Fixed 20 ties all eight.
+3. **Met for Fixed 20 (-0.5 at worst), not met for Gradient (-5.1).** The loss is at 1300 requests/s, mostly in
+   the parts where the backend is healthy but gets 130% of what it can do: Critical falls there from 96.2% to
+   90.1%. Before, single slow windows happened to keep Degraded on. Without modes it is 84.8%.
+
+So latency alone doesn't tell a busy service from an overloaded one. It stays in, since a service with
+nothing wrong is the more common case, but `latency_windows: 1` brings back the old behaviour. What was refused
+might tell them apart, since it is a much larger share at 130% load, but that is an idea, not a finding.
 
 Not simulated: retries, callers that use Degraded to send cheaper requests, and several limiters in front of
 one backend.
@@ -633,8 +650,12 @@ Accepted as proposed at the end of Phase 0.
 
 8. **Latency only counts under pressure,** and **gradual Shedding is a setting, off by default.** Both began as
    one change, which failed two of its three criteria. The numbers are under "Telling the two changes apart".
+9. **Latency must last three windows to end Normal,** although that failed two of its three criteria. The
+   numbers are under "The cost to a healthy service".
 
 ## Open questions
 
-1. **Do the results hold with real threads and sockets?** The comparison is a simulation, and the adapters are
+1. **How can the modes tell a busy service from an overloaded one?** Near capacity, Gradient with modes still
+   answers 2.9 points fewer than without, before anything is wrong.
+2. **Do the results hold with real threads and sockets?** The comparison is a simulation, and the adapters are
    tested for correctness only.
