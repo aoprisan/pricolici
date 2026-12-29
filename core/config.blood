@@ -90,27 +90,28 @@ pub struct WindowConfig {
 pub struct Threshold {
     /// Overloads, in thousandths of a window's results.
     pub overload: u64,
-    /// The window's latency, in thousandths of the baseline. 1000 is normal. It only counts while
-    /// overloads and refusals at the limit, taken together, have also reached `overload`.
+    /// The window's latency, in thousandths of the baseline. 1000 is normal. It only counts under
+    /// `pressure`.
     pub latency: u64,
+    /// Overloads and requests refused at the limit, in thousandths of the window's results and those
+    /// refusals.
+    pub pressure: u64,
 }
 
-/// When the mode changes. Either signal at its `enter` level makes the mode worse, at once, but latency
-/// must last for `latency_windows` to end Normal. Both must be below their `leave` levels for it to get better.
+/// When the mode changes. Either signal at its `enter` level makes the mode worse, at once. Both must be
+/// below their `leave` levels for it to get better.
 ///
-/// Every `leave` level must be below its `enter` level, those of Degraded below those of Shedding (the
-/// `leave` levels may be equal), and none above 1000 for overload or 1000000 for latency.
+/// Every `leave` level must be below its `enter` level, and those of Degraded below those of Shedding, though
+/// the `leave` levels may be equal, and so may both `enter` levels of pressure. None may be above 1000 for
+/// overload and pressure, or 1000000 for latency.
 @derive(Eq, Show)
 pub struct ModeConfig {
-    pub enter_degraded: Threshold = Threshold { overload: 50, latency: 2000 },
-    /// At least 1 for overload and 1100 for latency, or a healthy service might never get there.
-    pub leave_degraded: Threshold = Threshold { overload: 10, latency: 1500 },
-    pub enter_shedding: Threshold = Threshold { overload: 300, latency: 4000 },
-    pub leave_shedding: Threshold = Threshold { overload: 100, latency: 2500 },
-    /// How many windows in a row latency must be at the `enter_degraded` level before it can end Normal.
-    /// Overloads never wait, and nor does latency in Degraded. 1 to 1000. At 1, a single burst in a busy but
-    /// healthy service is enough.
-    pub latency_windows: u64 = 3,
+    /// The pressure tells an overload from a burst in a busy but healthy service.
+    pub enter_degraded: Threshold = Threshold { overload: 50, latency: 2000, pressure: 300 },
+    /// At least 1 for overload and pressure, and 1100 for latency, or a healthy service might never get there.
+    pub leave_degraded: Threshold = Threshold { overload: 10, latency: 1500, pressure: 10 },
+    pub enter_shedding: Threshold = Threshold { overload: 300, latency: 4000, pressure: 300 },
+    pub leave_shedding: Threshold = Threshold { overload: 100, latency: 2500, pressure: 100 },
     /// A mode lasts at least this long before it gets better. At most one hour.
     pub min_dwell_ns: u64 = 5_000_000_000,
     /// How much work that isn't critical may be in flight in Shedding, or the least when
@@ -192,20 +193,26 @@ priv fn check_config(c: Config) fails { ConfigError } {
 
 priv fn modes_ok(m: ModeConfig) -> bool {
     m.leave_degraded.overload >= 1
+        && m.leave_degraded.pressure >= 1
         && m.leave_degraded.latency >= 1100
         && is_below(m.leave_degraded, m.enter_degraded)
         && is_below(m.leave_shedding, m.enter_shedding)
-        && is_below(m.enter_degraded, m.enter_shedding)
+        && m.enter_degraded.overload < m.enter_shedding.overload
+        && m.enter_degraded.latency < m.enter_shedding.latency
+        && m.enter_degraded.pressure <= m.enter_shedding.pressure
         && m.leave_degraded.overload <= m.leave_shedding.overload
         && m.leave_degraded.latency <= m.leave_shedding.latency
+        && m.leave_degraded.pressure <= m.leave_shedding.pressure
         && m.enter_shedding.overload <= 1000
+        && m.enter_shedding.pressure <= 1000
         && m.enter_shedding.latency <= 1_000_000
         && m.min_dwell_ns <= LATENCY_CEILING
         && within(m.probe_slots, 1, LIMIT_CEILING)
-        && within(m.latency_windows, 1, 1000)
 }
 
-priv fn is_below(a: Threshold, b: Threshold) -> bool { a.overload < b.overload && a.latency < b.latency }
+priv fn is_below(a: Threshold, b: Threshold) -> bool {
+    a.overload < b.overload && a.latency < b.latency && a.pressure < b.pressure
+}
 
 priv fn within(x: u64, low: u64, high: u64) -> bool { low <= x && x <= high }
 

@@ -142,7 +142,10 @@ priv fn refused(c: Config) -> Option<ConfigError> {
     }
 }
 
-priv fn level(overload: u64, latency: u64) -> Threshold { Threshold { overload, latency } }
+/// Pressure is at the least that every place in a config allows, so only the other two can be wrong.
+priv fn level(overload: u64, latency: u64) -> Threshold { Threshold { overload, latency, pressure: 100 } }
+
+priv fn pressed(t: Threshold, pressure: u64) -> Threshold { Threshold { pressure, ..t } }
 
 test "bad configs are refused" {
     assert refused(fixed(0, 4)) is .None
@@ -197,10 +200,18 @@ test "bad configs are refused" {
         ModeConfig { enter_shedding: level(300, 1_000_001), ..m },
         ModeConfig { min_dwell_ns: LATENCY_CEILING + 1, ..m },
         ModeConfig { probe_slots: 0, ..m },
-        ModeConfig { latency_windows: 0, ..m },
-        ModeConfig { latency_windows: 1001, ..m },
+        ModeConfig { leave_degraded: pressed(m.leave_degraded, 0), ..m },
+        ModeConfig { leave_degraded: pressed(m.leave_degraded, 101), ..m },
+        ModeConfig { leave_shedding: pressed(m.leave_shedding, 300), ..m },
+        ModeConfig { enter_degraded: pressed(m.enter_degraded, 10), ..m },
+        ModeConfig { enter_degraded: pressed(m.enter_degraded, 301), ..m },
+        ModeConfig { enter_shedding: pressed(m.enter_shedding, 1001), ..m },
     ] {
         assert refused(Config { modes: .Some(modes), ..fixed(0, 8) }) == .Some(.Modes)
+    }
+    for pressure in [11u64, 300] {
+        let modes = ModeConfig { enter_degraded: pressed(m.enter_degraded, pressure), ..m }
+        assert refused(Config { modes: .Some(modes), ..fixed(0, 8) }) is .None
     }
     let huge = Shares { critical: std.u64.MAX, high: std.u64.MAX, normal: 1, low: 1 }
     assert refused(Config { shares: huge, ..fixed(0, 8) }) == .Some(.SharesTooLarge)
