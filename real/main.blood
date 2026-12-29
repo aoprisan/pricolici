@@ -136,10 +136,10 @@ pub fn main() -> u8 {
         if a.len() == 4 && a[0] == "serve" { return serve_command(a) }
         if a.len() == 7 && a[0] == "drive" { return drive_command(a) }
         if a.len() == 6 && a[0] == "sim" { return sim_command(a) }
-        if a.len() == 1 && (a[0] == "report" || a[0] == "recovery") {
+        if (a.len() == 1 && a[0] == "report") || (a.len() == 2 && a[0] == "recovery") {
             let input = std.sys.Stdio.read_all_bytes(16_000_000) catch { std.sys.IoError { .. } => return 1 }
             let text = std.bytes.Bytes.into_str_lossy(move input)
-            match (if a[0] == "report" { report(text) } else { recovery(text) }) {
+            match (if a.len() == 1 { report(text) } else { recovery(text, number(a[1]) ?? 0) }) {
                 .Some(text) => return print(text)
                 .None => { std.sys.Stdio.eprintln("error: the counts are malformed or incomplete"); return 1 }
             }

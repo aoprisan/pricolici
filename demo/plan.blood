@@ -116,6 +116,10 @@ pub const PRESSURE_LOADS: [u64; 4] = [880, 960, 1100, 1350]
 pub const RECOVERY_SEED: u64 = 501
 pub const RECOVERY_LOADS: [u64; 4] = [550, 820, 980, 1400]
 
+/// The seeds and loads that judge the shorter wait only after Shedding. None had been run when chosen.
+pub const AFTER_SEED: u64 = 601
+pub const AFTER_LOADS: [u64; 4] = [580, 840, 970, 1450]
+
 /// The first of the 20 seeds that go with a load, if it is one that `demo raw` knows.
 pub fn seed_for(load: u64) -> Option<u64> {
     for x in FRESH_LOADS { if x == load { return .Some(FRESH_SEED) } }
@@ -123,6 +127,7 @@ pub fn seed_for(load: u64) -> Option<u64> {
     for x in HEALTHY_LOADS { if x == load { return .Some(HEALTHY_SEED) } }
     for x in PRESSURE_LOADS { if x == load { return .Some(PRESSURE_SEED) } }
     for x in RECOVERY_LOADS { if x == load { return .Some(RECOVERY_SEED) } }
+    for x in AFTER_LOADS { if x == load { return .Some(AFTER_SEED) } }
     .None
 }
 

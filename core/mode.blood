@@ -64,8 +64,8 @@ priv fn first_room(limit: u64, c: ModeConfig) -> u64 {
 
 /// How long the mode lasts before it may get better. `recovering` says whether it followed a worse one.
 ///
-/// Only the way back from Shedding is quick. An overload that never ends swings between Normal and Degraded, and
-/// there a short stay in Degraded would only stop protecting critical work more often.
+/// Only the way back from Shedding is quick. An overload that never ends swings between Normal and Degraded,
+/// and there a short stay in Degraded would only stop protecting critical work more often.
 priv fn dwell_of(recovering: bool, c: ModeConfig) -> u64 {
     if recovering { c.recovery_dwell_ns } else { c.min_dwell_ns }
 }

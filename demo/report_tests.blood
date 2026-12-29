@@ -149,7 +149,7 @@ test "a shorter wait is held to each criterion" {
             }
         }
     }
-    let table = recovery(text) ?? ""
+    let table = recovery(text, RECOVERY_LOADS) ?? ""
     assert table.contains("| 1. Fixed 20, good answers in the 10 s after the trouble")
     assert table.contains("mean of 6 settings | +4.0, 0 losses | met |")
     assert table.contains("mean of 6 settings | +2.3, 1 losses | **not met** |")
@@ -158,5 +158,6 @@ test "a shorter wait is held to each criterion" {
     assert table.contains("Fixed 20, Critical over the whole run in its worst setting | -2.1 | **not met**")
     assert table.contains("Gradient, Critical over the whole run in its worst setting | -2.2 | **not met**")
     assert table.contains("| Fixed 20 | Fewer, 820/s | 80.0 | 84.0 | **wins** +4.0 (20 of 20) |")
-    assert recovery("") is .None
+    assert recovery(text, AFTER_LOADS) is .None
+    assert recovery("", RECOVERY_LOADS) is .None
 }

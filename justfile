@@ -110,7 +110,7 @@ variant dir name undo_latency undo_room:
     just demo-with "{{dir}}" {{name}}
 
 # Checks what `just split` compares, run by run. Undoing both changes must give the modes of Phase 3. Today's
-# core, with `enter_degraded.pressure` at 50 and `degraded_dwell_ns` at 5 s, must give "only latency", or "both" with `gradual_shedding` on too.
+# core, with `enter_degraded.pressure` at 50 and `recovery_dwell_ns` at 5 s, must give "only latency", or "both" with `gradual_shedding` on too.
 split-control:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -121,11 +121,11 @@ split-control:
     just variant "$work" latency no yes
     just at "$work" both b20f3bb
     grep -q 'latency: 2000, pressure: 300 },$' core/config.blood
-    grep -qx '    pub degraded_dwell_ns: u64 = 2_000_000_000,' core/config.blood
+    grep -qx '    pub recovery_dwell_ns: u64 = 2_000_000_000,' core/config.blood
     for v in off on; do
         mkdir "$work/src-$v" && cp -r core "$work/src-$v/"
         sed -i 's/latency: 2000, pressure: 300 }/latency: 2000, pressure: 50 }/' "$work/src-$v/core/config.blood"
-        sed -i 's/degraded_dwell_ns: u64 = 2_000_000_000/degraded_dwell_ns: u64 = 5_000_000_000/' \
+        sed -i 's/recovery_dwell_ns: u64 = 2_000_000_000/recovery_dwell_ns: u64 = 5_000_000_000/' \
             "$work/src-$v/core/config.blood"
     done
     grep -qx '    pub gradual_shedding: bool = false,' core/config.blood
@@ -195,19 +195,25 @@ pressure:
         printf '## Against the first fix\n\n' && cat "$work/tables-lasting"
     } > RESULTS-pressure.md
 
-# Judges Degraded's shorter wait, on seeds of its own, and rewrites RESULTS-recovery.md.
-recovery:
+# Judges a shorter wait in all of Degraded, on seeds of its own, and rewrites RESULTS-recovery.md.
+recovery: (recovery-at "67cfe02" "550 820 980 1400" "recovery")
+
+# Judges a shorter wait in Degraded only after Shedding, which is the one in use, and rewrites RESULTS-after.md.
+after: (recovery-at "08646b8" "580 840 970 1450" "after")
+
+[private]
+recovery-at new loads name:
     #!/usr/bin/env bash
     set -euo pipefail
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT
     just at "$work" old e9636f7
-    just at "$work" new 67cfe02
-    for v in old new; do for s in slower fewer; do for load in 550 820 980 1400; do
+    just at "$work" new {{new}}
+    for v in old new; do for s in slower fewer; do for load in {{loads}}; do
         echo "$v $s $load"
     done; done; done | xargs -P "$(nproc)" -L 1 bash -c '"$0/$1" raw "$2" "$3" | sed "s/^/$1 /" > "$0/$1-$2-$3"' "$work"
-    cat "$work"/old-* "$work"/new-* | "$work/new" recovery > "$work/tables"
-    cat demo/recovery-head.md "$work/tables" > RESULTS-recovery.md
+    cat "$work"/old-* "$work"/new-* | "$work/new" {{name}} > "$work/tables"
+    cat demo/{{name}}-head.md "$work/tables" > RESULTS-{{name}}.md
 
 # Today's real server with the library of a commit, built as DIR/NAME/real.
 [private]
@@ -239,30 +245,44 @@ real:
     cat real/head.md "$work/tables" > RESULTS-real.md
     cp "$work/all" real/runs.txt
 
-# Compares recovery on the real server before and after Degraded's shorter wait, and rewrites
+# Compares recovery on the real server before and after a shorter wait in all of Degraded, and rewrites
 # RESULTS-real-recovery.md and real/recovery-runs.txt. Takes 5 minutes, like `just real`.
-real-recovery:
+real-recovery: (real-recovery-at "67cfe02" "921" "recovery")
+
+# The same for a shorter wait only after Shedding. Rewrites RESULTS-real-after.md and real/after-runs.txt.
+real-after: (real-recovery-at "08646b8" "931" "after")
+
+[private]
+real-recovery-at new first name:
     #!/usr/bin/env bash
     set -euo pipefail
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT
     just real-at "$work" old e9636f7
-    just real-at "$work" new 67cfe02
+    just real-at "$work" new {{new}}
     export part=10000 load=900
     # Old and new at the same time, so that any noise from outside hits them alike.
-    for seed in $(seq 921 930); do
+    for seed in $(seq {{first}} $(({{first}} + 9))); do
         for s in slower fewer; do for entry in 0 2; do for v in old new; do
             echo "$work/$v $entry $s $seed"
         done; done; done | xargs -P 8 -L 1 real/one.sh
     done
     for v in old new; do cat "$work/$v"/counts-* | sed "s/^/$v /"; done > "$work/all"
-    "$work/new/real" recovery < "$work/all" > "$work/tables"
-    cat real/recovery-head.md "$work/tables" > RESULTS-real-recovery.md
-    cp "$work/all" real/recovery-runs.txt
+    "$work/new/real" recovery {{first}} < "$work/all" > "$work/tables"
+    cat real/{{name}}-head.md "$work/tables" > RESULTS-real-{{name}}.md
+    cp "$work/all" real/{{name}}-runs.txt
 
-# Checks that RESULTS-real.md still follows from the counts that were kept.
+# Checks that the results of the real server still follow from the counts that were kept.
 real-check:
     #!/usr/bin/env bash
     set -euo pipefail
-    cat real/head.md <(blood run --release real.main -- report < real/runs.txt) | cmp - RESULTS-real.md
-    echo "ok: RESULTS-real.md follows from real/runs.txt"
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    blood build --release real.main -o "$work/real" > /dev/null
+    cat real/head.md <("$work/real" report < real/runs.txt) | cmp - RESULTS-real.md
+    for x in "recovery 921" "after 931"; do
+        read -r name first <<< "$x"
+        cat "real/$name-head.md" <("$work/real" recovery "$first" < "real/$name-runs.txt") \
+            | cmp - "RESULTS-real-$name.md"
+    done
+    echo "ok: the results of the real server follow from their counts"

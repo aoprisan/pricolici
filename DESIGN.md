@@ -258,8 +258,9 @@ and no window both enters and leaves a mode.
 
 ### Transition table
 
-`dwell` means that the current mode has lasted at least `shedding_dwell_ns` (*provisional:* 5 s) in Shedding, or
-`degraded_dwell_ns` (*provisional:* 2 s) in Degraded. "A slow recovery" says why they differ.
+`dwell` means that the current mode has lasted at least `min_dwell_ns` (*provisional:* 5 s), or
+`recovery_dwell_ns` (*provisional:* 2 s) in a Degraded that followed Shedding. "A slow recovery" says why
+they differ.
 
 | From | When a window closes | To |
 |---|---|---|
@@ -641,9 +642,10 @@ After the trouble it spent 2.2 s on average in Shedding, and 5.1 s in Degraded.
 each try during the trouble makes Critical wait behind that work. **Degraded's wait buys little:** if the
 trouble isn't over, the overload shows within a window or two, and Shedding is back.
 
-**The change:** each mode has its own wait, and Degraded's is 2 s. At 1 s it recovers a little faster still, but
-in an overload that never ends (1500 requests/s), where Degraded does protect Critical, that cost Critical up
-to 2.0 points over the run instead of 1.2. These seeds were spent on choosing, so they prove nothing.
+**The first change:** each mode had its own wait, and Degraded's was 2 s. At 1 s it recovers a little faster
+still, but in an overload that never ends (1500 requests/s), where Degraded does protect Critical, that cost
+Critical up to 2.0 points over the run instead of 1.2. These seeds were spent on choosing, so they prove
+nothing.
 
 **How it is judged.** This was committed before the runs. `just recovery` compares it with a wait of 5 s, on
 seeds 501 to 520 and at 550, 820, 980 and 1400 requests/s, none of which had been run:
@@ -669,6 +671,26 @@ larger there, so it has only two claims, both for Fixed 20:
    Fixed 20 it loses 0.4 at worst.
 
 On the real server both claims hold: 4.2 points more after the trouble, and 0.1 fewer for Critical.
+
+### Only after Shedding
+
+**What went wrong,** on the same seeds 501 to 520. The demand of 1400 requests/s is more than even the healthy
+backend can do, so the overload never ends. Gradient then swings between Normal and Degraded, and only in
+Degraded is Critical protected. A shorter stay there cost Critical in both parts of the run, in %:
+
+| Degraded lasts | Critical good while healthy | during the trouble | whole run |
+|---|---|---|---|
+| 5 s | 92.5 | 77.6 | 87.5 |
+| 2 s | 91.0 | 69.0 | 83.5 |
+| 2 s after Shedding, else 5 s | 92.5 | 77.3 | 87.5 |
+
+**The change:** the shorter wait only counts on the way back from Shedding, which is what recovery is.
+`min_dwell_ns` (5 s) is for everything else, and `recovery_dwell_ns` (2 s) for Degraded after Shedding.
+
+**How it is judged.** This was committed before the runs. The three criteria and the two claims stay as they
+are. `just after` uses seeds 601 to 620 and 580, 840, 970 and 1450 requests/s, and `just real-after` seeds
+931 to 940, none of which had been run. On the seeds spent on choosing, Gradient's gain after the trouble
+was only 2.0 points, so the first criterion may fail for it.
 
 ## What the compiler does and doesn't enforce
 

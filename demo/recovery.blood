@@ -1,4 +1,4 @@
-/// Judges Degraded's shorter wait against the three criteria in DESIGN.md.
+/// Judges the shorter waits in Degraded against the three criteria in DESIGN.md.
 namespace demo
 
 /// How much more of the requests in the 10 s after the trouble got good answers than before the change, in
@@ -21,10 +21,10 @@ priv fn gain_after(runs: [Count], setting: u64, entry: u64) -> Gain {
 
 /// Reads lines from [[counts]] for `old` and `new`, and returns Markdown. The first three loads are below what
 /// the healthy backend can do, so that it can recover at all.
-pub fn recovery(text: str) -> Option<str> {
-    let runs = read(text, ["old", "new"], RECOVERY_LOADS) ?? { return .None }
+pub fn recovery(text: str, by: [u64; 4]) -> Option<str> {
+    let runs = read(text, ["old", "new"], by) ?? { return .None }
     let list = judged()
-    let loads = RECOVERY_LOADS.len()
+    let loads = by.len()
     let out = "### The three criteria\n\n| Criterion | | |\n|---|---|---|\n"
     for e in 0..2 {
         let all: i64 = 0
@@ -55,10 +55,10 @@ pub fn recovery(text: str) -> Option<str> {
     for e in 0..list.len() {
         for setting in 0..2 * loads {
             let g = gain_after(runs, setting, e)
-            out.push("| ${list[e].name()} | ${setting_name(RECOVERY_LOADS, setting)}")
+            out.push("| ${list[e].name()} | ${setting_name(by, setting)}")
             out.push(" | ${percent(g.old, g.offered)} | ${percent(g.new, g.offered)} | ${g.verdict} |\n")
         }
     }
-    out.push("\n${judge(text, RECOVERY_LOADS)?}")
+    out.push("\n${judge(text, by)?}")
     .Some(out)
 }

@@ -102,7 +102,7 @@ priv fn two_versions(gain: u64, lost: u64) -> str {
     for v in ["old", "new"] {
         for s in ["slower", "fewer"] {
             for e in [0u64, 2] {
-                for seed in RECOVERY_SEED..RECOVERY_SEED + RUNS {
+                for seed in 921u64..931 {
                     for part in 0..3 {
                         for rank in 0..4 {
                             let good: u64 = if v == "old" || e == 2 { 50 }
@@ -122,15 +122,16 @@ priv fn two_versions(gain: u64, lost: u64) -> str {
 
 test "a faster recovery is held to both claims" {
     let good = two_versions(3, 3)
-    let text = recovery(good) ?? ""
+    let text = recovery(good, 921) ?? ""
     assert text.contains("late or never answered: 80 of 80000. The runs count.")
     assert text.contains("| 3.0 points more good answers in the 10 s after the trouble | holds |")
     assert text.contains("left, Fixed 20 | -3.0 points more | holds |")
     assert text.contains("| Fixed 20 | Fewer | 50.0 | 53.0 | 10 of 10 | 50.0 | 47.0 | 50.0 | 50.8 |")
     assert text.contains("| Gradient | Slower | 50.0 | 50.0 | 0 of 10 |")
-    let text = recovery(two_versions(2, 4)) ?? ""
+    let text = recovery(two_versions(2, 4), 921) ?? ""
     assert text.contains("| 2.0 points more good answers in the 10 s after the trouble | **doesn't hold** |")
     assert text.contains("-4.0 points more | **doesn't hold** |")
-    assert recovery("$good$good") is .None
-    assert recovery("") is .None
+    assert recovery("$good$good", 921) is .None
+    assert recovery(good, 922) is .None
+    assert recovery("", 921) is .None
 }

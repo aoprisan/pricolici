@@ -1,12 +1,9 @@
-/// Compares recovery on the real server before and after Degraded's shorter wait.
+/// Compares recovery on the real server before and after each shorter wait in Degraded.
 namespace real
 
-/// None of these seeds had been run when they were chosen.
-priv const RECOVERY_SEED: u64 = 921
-
 /// Reads the lines of `real drive`, each with `old` or `new` in front, for Fixed 20 and Gradient with modes.
-/// Returns Markdown. Skips the simulator's lines. `None` if anything is missing.
-pub fn recovery(text: str) -> Option<str> {
+/// `first` is the lowest seed. Returns Markdown. Skips the simulator's lines. `None` if anything is missing.
+pub fn recovery(text: str, first: u64) -> Option<str> {
     // By version, scenario, entry (0 or 1), seed and part.
     let counts: Vec<Count> = Vec.filled(2 * 2 * 2 * RUNS * 3, Count {})
     let lines: Vec<u64> = Vec.filled(counts.len(), 0)
@@ -22,7 +19,7 @@ pub fn recovery(text: str) -> Option<str> {
         let scenario: u64 = if word[2] == "slower" { 0 } else if word[2] == "fewer" { 1 } else { return .None }
         let n: Vec<u64> = []
         for i in 3..10 { n.push(number(word[i]) ?? { return .None }) }
-        if (n[0] != 0 && n[0] != 2) || n[1] < RECOVERY_SEED || n[1] >= RECOVERY_SEED + RUNS { return .None }
+        if (n[0] != 0 && n[0] != 2) || n[1] < first || n[1] - first >= RUNS { return .None }
         if word[1] == "check" {
             checks += 1
             amiss += n[2] + n[3]
@@ -30,7 +27,7 @@ pub fn recovery(text: str) -> Option<str> {
             continue
         }
         if word[1] != "real" || n[2] >= 3 || n[3] >= 4 || n[5] > n[4] { return .None }
-        let at = spot(version, scenario, n[0] / 2, n[1] - RECOVERY_SEED) + n[2]
+        let at = spot(version, scenario, n[0] / 2, n[1] - first) + n[2]
         let critical = if n[3] == 0 { n[4] } else { 0 }
         let critical_good = if n[3] == 0 { n[5] } else { 0 }
         include(mut counts[at], Count { offered: n[4], good: n[5], critical, critical_good })
