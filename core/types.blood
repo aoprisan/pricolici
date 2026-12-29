@@ -52,7 +52,7 @@ pub enum Mode {
     Normal,
     /// Low priority loses the shared pool first, and callers may serve cheaper responses.
     Degraded,
-    /// Admit critical work and a few probes.
+    /// Admit critical work, and as much other work as there is room for.
     Shedding,
 }
 
@@ -63,7 +63,7 @@ pub enum ShedReason {
     LimitReached,
     /// The free slots were reserved for other priorities.
     ShareExhausted,
-    /// The limiter was shedding, and this was neither critical nor a probe.
+    /// The limiter was shedding, this wasn't critical, and there was no room for it.
     ModeShedding,
     /// The shared slots were cut back for a moment, to see whether latency falls with less work.
     Testing,

@@ -398,6 +398,28 @@ this was committed. It succeeds if:
 3. **Critical isn't sold for it.** Over the whole run, good answers for Critical fall by at most 2 points in
    every setting, for both.
 
+**It failed two of the three.** All numbers are in [RESULTS-modes.md](RESULTS-modes.md).
+
+| Criterion | Fixed 20 | Gradient | |
+|---|---|---|---|
+| 1. Healthy service at 750/s | | 99.9% with modes, 99.9% without | met |
+| 2. Good answers | 8 wins, no losses, up to +8.6 points | 4 wins, 4 ties | **not met** by Gradient |
+| 3. Critical, worst setting | -9.4 points | -3.8 points | **not met** |
+
+- **Critical pays when workers vanish.** Fixed 20 loses 2.4 to 9.4 points of Critical there. When service
+  slows down instead, its Critical gains 0.1 to 6.1.
+- **Meeting criterion 1 doesn't settle the fault.** On the earlier seeds at 900 requests/s, Gradient with
+  modes still answers 92.1% before the trouble, against 99.1% without. It was 88.3%.
+- **A limit that is far too high hurts much less.** Fixed 100 gains 1.2 to 18.2 points of good answers, and
+  loses 1.8 to 9.2 of Critical.
+- **Modes are now a cheaper trade, but a weaker one.** With fewer workers at 750 requests/s, Fixed 20 with
+  modes gives up 0.5 points of good answers for 11.0 of Critical. Before, it gave up 4.5 for 16.7.
+- **Gradient still doesn't beat Fixed 20.** With the new modes, on the earlier seeds, it wins none of the
+  eight settings, ties four and loses four.
+
+The two changes were judged together, so this doesn't say which one helped or harmed. Nothing was altered
+after seeing it.
+
 Not simulated: retries, callers that use Degraded to send cheaper requests, and several limiters in front of
 one backend.
 
@@ -507,4 +529,5 @@ Accepted as proposed at the end of Phase 0.
 
 ## Open questions
 
-None at the moment.
+1. **Which modes to keep,** given the failed criteria: the new ones, the old ones, or only one of the two
+   changes. Testing them apart needs seeds and loads that haven't been used yet.

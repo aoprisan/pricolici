@@ -46,7 +46,7 @@ priv fn reaches(s: Signals, t: Threshold) -> bool {
 
 /// In Shedding, how much work that isn't critical may be in flight after this window.
 ///
-/// The room halves while the signals are bad, down to the probes. Otherwise it grows by a twentieth of the
+/// The room halves while the signals are bad, down to `probe_slots`. Otherwise it grows by a twentieth of the
 /// limit, up to the limit. DAGOR also cuts quickly and grows slowly.
 priv fn next_room(room: u64, limit: u64, s: Signals, c: ModeConfig) -> u64 {
     if reaches(s, c.leave_shedding) { return std.num.max(room / 2, c.probe_slots) }

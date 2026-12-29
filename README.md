@@ -36,20 +36,24 @@ good: % of requests answered within 100 ms. p99: ms. shed: % by priority.
 Fixed 20
    time  limit  mode       good    p99   shed: critical   high normal    low
    35 s     20  Normal     97.0   46.7             1.9    2.3    3.3    3.0
-   40 s     20  Shedding   27.7   76.8             2.3   77.8   79.8   83.0
-   45 s     20  Shedding   28.1   75.3             1.0   79.2   79.1   80.9
-   75 s     20  Shedding   28.9   85.6             1.7   77.2   78.2   80.2
-   80 s     20  Degraded   56.6   45.5             0.0   31.9   35.1   75.4
-   85 s     20  Normal     88.7   49.4             0.9    1.5    1.7   33.7
+   40 s     20  Shedding   33.1   93.3             4.4   74.4   72.7   75.4
+   45 s     20  Shedding   31.5   98.5             3.0   73.0   76.5   75.5
+   75 s     20  Shedding   32.9  100.0            34.0   64.9   64.9   80.5
+   80 s     20  Degraded   82.9   45.5             1.9    1.0    1.2   53.6
+   85 s     20  Normal     96.3   51.1             1.3    2.6    3.9    4.6
    90 s     20  Normal     96.6   50.6             1.6    3.0    3.2    4.2
 ```
 
-**Adapting doesn't clearly beat a well-chosen fixed limit.** Over 20 seeds and 8 settings, Gradient gave
-more good answers than Fixed in four, fewer in two, and tied two. The simplest choice, a fixed limit of
-twice the workers with modes off, gave more than Gradient with modes in all eight.
+**Adapting doesn't beat a well-chosen fixed limit.** Over 20 seeds and 8 settings, both with modes, Gradient
+gave more good answers than Fixed in none, fewer in four, and tied four. The simplest choice, a fixed limit
+of twice the workers with modes off, gave more than Gradient with modes in seven, and as many in the eighth.
 
-What modes do is protect critical work. In the setting above, 98% of critical requests were answered in time
-during the trouble, against 41% with modes off. The price is fewer good answers overall.
+What modes do is protect critical work. In the setting above, 79% of critical requests were answered in time
+during the trouble, against 41% with modes off. The price is fewer good answers overall, in most settings.
+
+The modes were changed after a first comparison, and judged on new seeds. **The change failed two of its
+three criteria:** it gave more good answers, but protects critical work less when workers disappear.
+[RESULTS-modes.md](RESULTS-modes.md) has old and new side by side.
 
 [RESULTS.md](RESULTS.md) has every number, and [DESIGN.md](DESIGN.md#the-comparison) the method, which was
 fixed before the first run, and the faults it found.
@@ -63,7 +67,7 @@ load:
 |---|---|
 | Normal | Anything up to the limit |
 | Degraded | Low priority gets only its reserved slots |
-| Shedding | Critical work, and two probes that notice when the backend is healthy again |
+| Shedding | Critical work, and other work while there is room, which shrinks and grows |
 
 ## Use
 
@@ -92,8 +96,8 @@ let still_out = pricolici.Limiter.close(move limiter)
   `.Gradient(pricolici.GradientConfig {})`.
 - Report timeouts as `.Overload`, so that AIMD and Gradient can cut the limit and the mode can change.
 - `limiter.mode()` says which form it has, so that you can serve cheaper responses in Degraded.
-- **Choose the limit well.** With a Fixed limit far too high, modes keep latency down but lose throughput:
-  [41% in one simulation](DESIGN.md#what-modes-cost). `modes: .None` turns them off.
+- **Choose the limit well.** Modes make up for part of a Fixed limit that is far too high, but
+  [not all of it](RESULTS.md). `modes: .None` turns them off.
 - Under load, Gradient lets in less work for a moment every few seconds, to see whether latency is its own
   doing. Requests refused for that are shed as `.Testing`. [DESIGN.md](DESIGN.md#drain-tests) has the
   details.
@@ -111,4 +115,5 @@ Needs Blood 0.0.25, Clang 16+ and [just](https://github.com/casey/just).
 just          # check, test, lint and refusals
 just demo 7   # the demo, with seed 7
 just results  # rewrites RESULTS.md, over 20 seeds
+just judge    # rewrites RESULTS-modes.md: the old modes against the new
 ```
