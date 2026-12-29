@@ -3,23 +3,45 @@
 Before 1.0, any release may change the API or the limiter's decisions. Each one names the Blood version it
 needs.
 
-## Unreleased
+## 0.2.0
 
-- **Fewer false alarms.** Normal now ends at 20% overloads in a window, not 5%
-  (`ModeConfig.enter_degraded.overload` is 200, not 50). A healthy service whose requests share cores has a few
-  timeouts whenever a burst arrives. It helps a Fixed limit most. Critical work gets up to 4.3 points fewer good
-  answers with Gradient while a queued backend is slow. Set it to 50 for the old behaviour.
-- **Fewer still.** High latency now counts as trouble only when 50% of requests fail or are refused, not 30%
-  (`pressure` is 500, not 300, in both `enter_degraded` and `enter_shedding`). It helps Gradient most. The
-  price is that critical work gets up to 4.6 points fewer good answers when more arrives than the backend
-  can do. Set both to 300 for the old behaviour.
-- A config that sets `enter_shedding.overload` to 200 or less, or `enter_shedding.pressure` below 500, must
-  now set the same level in `enter_degraded` too, or it is refused.
+For Blood 0.0.25, like 0.1.0. The API is the same, but the limiter decides differently: it takes less of a
+healthy service's bursts for trouble.
+
+**Changed:**
+
+- **A few timeouts no longer end Normal.** It takes 20% overloads in a window, not 5%
+  (`enter_degraded.overload` is 200, not 50). A healthy service whose requests share cores has a few
+  timeouts whenever a burst arrives.
+- **Nor does a short burst.** High latency counts as trouble only when 50% of requests fail or are refused,
+  not 30% (`pressure` is 500, not 300, in both `enter_degraded` and `enter_shedding`).
+
+**What it costs,** in the simulation:
+
+- With Gradient, critical requests get up to 4.3 points fewer good answers during trouble that slows a queued
+  backend, from the first change.
+- They get up to 4.6 points fewer when more arrives than the backend can do, from the second.
+- A fixed limit that is far too high loses up to 7.0 points of good answers when overloaded.
+
+**Before you upgrade:**
+
+- For the decisions of 0.1.0, use its levels:
+
+  ```blood
+  ModeConfig {
+      enter_degraded: Threshold { overload: 50, latency: 2000, pressure: 300 },
+      enter_shedding: Threshold { overload: 300, latency: 4000, pressure: 300 },
+  }
+  ```
+
+- If your config sets `enter_shedding.overload` to 200 or less, or `enter_shedding.pressure` below 500, and
+  leaves `enter_degraded` out, `Limiter.new` now refuses it with `ConfigError.Modes`. Set `enter_degraded`
+  too: its overload must be below that of Shedding, and its pressure not above it.
 
 A test with a backend that needs the processor also corrects two things said about 0.1.0:
 
 - Modes can cost a healthy service much more than the simulation showed: 6.0 points of good answers with
-  Gradient, nearly all of them Low priority. After the changes above it is 1.1.
+  Gradient, nearly all of them Low priority. After the changes above it was 1.1, in later runs.
 - Gradient without modes can answer more requests than a well-chosen fixed limit. It did in both settings
   here, and in four of eight in the simulation.
 
