@@ -52,7 +52,7 @@ pub enum Mode {
     Normal,
     /// Low priority loses the shared pool first, and callers may serve cheaper responses.
     Degraded,
-    /// Admit critical work, and as much other work as there is room for.
+    /// Admit critical work and a few probes, or more if `gradual_shedding` is on.
     Shedding,
 }
 

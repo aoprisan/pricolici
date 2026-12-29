@@ -110,8 +110,8 @@ test "a slow service that answers everyone stays in Normal" {
     close_early(move l)
 }
 
-test "in Shedding the room halves at once and comes back bit by bit" {
-    let c = ModeConfig {}
+test "in gradual Shedding the room halves at once and comes back bit by bit" {
+    let c = ModeConfig { gradual_shedding: true }
     let bad = sees(100, 1000)
     let good = sees(99, 1000)
     assert next_room(40, 100, bad, c) == 20
@@ -127,8 +127,29 @@ test "in Shedding the room halves at once and comes back bit by bit" {
     assert next_mode(.Shedding, true, false, sees(0, 1000), c) == .Shedding
 }
 
-test "Shedding starts at half the limit, and ends once the room is back" {
+test "unless it is gradual, Shedding leaves room only for probes, and ends after the dwell" {
+    let c = ModeConfig {}
+    assert !c.gradual_shedding
+    assert first_room(100, c) == 2
+    for s in [sees(100, 1000), sees(0, 1000)] { assert next_room(40, 100, s, c) == 2 }
+
     let l = Limiter.new(modal(.Fixed))?
+    let now = mixed(mut l, 0, 40, 40)
+    assert l.mode() == .Shedding
+    assert l.room == 2
+    for _ in 0..3 { now = mixed(mut l, now, 20, 0) }
+    assert l.room == 2
+    assert l.mode() == .Shedding
+    l.mode_ns = 100 * MS
+    now = mixed(mut l, now, 20, 0)
+    assert l.mode() == .Degraded
+    close_early(move l)
+}
+
+test "gradual Shedding starts at half the limit, and ends once the room is back" {
+    assert first_room(100, ModeConfig { gradual_shedding: true }) == 50
+    assert first_room(4, ModeConfig { gradual_shedding: true, probe_slots: 3 }) == 3
+    let l = Limiter.new(gradual(.Fixed))?
     let now = mixed(mut l, 0, 40, 40)
     assert l.mode() == .Shedding
     assert l.room == 20
@@ -210,6 +231,7 @@ priv fn any_modes(mut t: std.Tape) -> ModeConfig {
         enter_shedding: Threshold { overload: overload[3], latency: latency[3] },
         min_dwell_ns: if t.bool() { t.uint_span(0, 100) } else { t.uint_span(0, LATENCY_CEILING) },
         probe_slots: t.uint_span(1, 3),
+        gradual_shedding: t.bool(),
     }
 }
 
@@ -251,6 +273,11 @@ test "a steady signal on a threshold never makes the mode turn back" {
 }
 
 /// A Fixed limiter of 40 with windows of 1 ms and a dwell of 100 ms.
+priv fn gradual(algorithm: Algorithm) -> Config {
+    let modes = ModeConfig { min_dwell_ns: 100 * MS, gradual_shedding: true }
+    Config { modes: .Some(move modes), ..modal(algorithm) }
+}
+
 priv fn modal(algorithm: Algorithm) -> Config {
     Config {
         id: 1, algorithm, initial_limit: 40, min_limit: 4, max_limit: 1000,
@@ -402,9 +429,11 @@ test "without a mode config the limiter stays in Normal" {
 test "Shedding ends after a permanent slowdown, for every algorithm" {
     for algorithm in [Algorithm.Fixed, Algorithm.Aimd(AimdConfig {}), Algorithm.Gradient(GradientConfig {})] {
         // Only critical work, only other work, and both.
-        for kind in 0..3 {
+        for i in 0..6 {
+            let kind = i % 3
+            let base = if i < 3 { modal(algorithm) } else { gradual(algorithm) }
             // A limit that can't grow past the demand, so that there is pressure.
-            let l = Limiter.new(Config { max_limit: 40, ..modal(algorithm) })?
+            let l = Limiter.new(Config { max_limit: 40, ..base })?
             let now: u64 = 0
             for _ in 0..600 { now = burst(mut l, now, 60, MS, .Success) }
             let worst: u64 = 0

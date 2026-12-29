@@ -114,10 +114,12 @@ for enough of that work to finish, as everyone does.
 The cost is that reserved slots sit idle when their priority has no traffic.
 
 In **Shedding**, floors are suspended. Critical is admitted up to `L`. Any other request is admitted if fewer
-non-critical requests than the **room** are in flight. Otherwise it is shed, `ModeShedding`. The room starts
-at half the limit. After each window:
+non-critical requests than the **room** are in flight. Otherwise it is shed, `ModeShedding`. The room is
+`probe_slots` (*provisional:* 2), so nearly everything else waits until Shedding ends.
 
-- If `SL` doesn't hold, the room halves, but never below `probe_slots` (*provisional:* 2).
+With `gradual_shedding`, which is off by default, the room starts at half the limit. After each window:
+
+- If `SL` doesn't hold, the room halves, but never below `probe_slots`.
 - Otherwise it grows by a twentieth of the limit, up to the limit. It doesn't grow during a drain test.
 
 However wide the room, Critical keeps its floor. A drain test narrows what Critical can use, as it
@@ -266,8 +268,8 @@ entered.
 | Degraded | `DL` and dwell | Normal |
 | Degraded | `DL`, no dwell yet | Degraded |
 | Degraded | neither `SE` nor `DL` | Degraded |
-| Shedding | `SL`, dwell, and the room is back to the limit | Degraded |
-| Shedding | `SL`, but no dwell yet or less room | Shedding |
+| Shedding | `SL` and dwell (if gradual: and the room is back to the limit) | Degraded |
+| Shedding | `SL`, but no dwell yet (if gradual: or less room) | Shedding |
 | Shedding | not `SL` | Shedding |
 | Any | no window closes | unchanged |
 
@@ -286,7 +288,7 @@ It is guaranteed only if all of these hold, since the core has no clock or threa
 3. Permits come back. A caller must time out hung work and release it as `Overload`.
 4. Some results are `Success`. `Ignored` teaches nothing.
 
-The room grows whether or not it is used, so it can't hold Shedding open.
+In gradual Shedding, the room grows whether or not it is used, so it can't hold Shedding open.
 
 ### What modes cost
 
@@ -298,7 +300,8 @@ workers then never left Normal. Gradient's drain tests correct this. Fixed and A
 signal.
 
 In Phase 3, Shedding admitted only Critical and two probes, and latency counted by itself. The comparison
-below showed that this wasted capacity and shed a healthy service, so both were changed.
+below showed that this wasted capacity and shed a healthy service. Now latency only counts under pressure, and
+`gradual_shedding` can let other work in.
 
 ## What latency can't tell you
 
@@ -379,7 +382,7 @@ win for Gradient that it predicted either. Whether Gradient recovers from a badl
 tested here, since it started at 20.
 
 Points 2 to 4 compare averages, and "wins" was only defined against Fixed 20 with modes. These numbers are
-in the RESULTS.md of commit `021729e`. The current file has the current modes.
+in the RESULTS.md of commit `021729e`. For the current modes, see "With the current default".
 
 ### Judging the change of modes
 
@@ -414,7 +417,7 @@ this was committed. It succeeds if:
   loses 1.8 to 9.2 of Critical.
 - **Modes are now a cheaper trade, but a weaker one.** With fewer workers at 750 requests/s, Fixed 20 with
   modes gives up 0.5 points of good answers for 11.0 of Critical. Before, it gave up 4.5 for 16.7.
-- **Gradient still doesn't beat Fixed 20.** With the new modes, on the earlier seeds, it wins none of the
+- **Gradient still doesn't beat Fixed 20.** With both changes, on the earlier seeds, it wins none of the
   eight settings, ties four and loses four.
 
 The two changes were judged together, so this doesn't say which one helped or harmed. Nothing was altered
@@ -457,7 +460,21 @@ numbers are in [RESULTS-split.md](RESULTS-split.md). Critical's change in its wo
   service slows down, it also gives Fixed 20 more answers for Critical, by 0.3 to 5.2 points. The loss comes
   when workers vanish.
 
-The modes haven't been changed because of this.
+After this, the room became a setting, `gradual_shedding`, off by default: it trades some of Critical's answers
+for others, and protecting Critical is what modes are for. `just split-control` checks that today's core gives
+exactly the results of "only latency", or of "both" with the setting on.
+
+### With the current default
+
+RESULTS.md has the current modes, on the seeds and loads of the first comparison. Against Fixed 20, both with
+modes, Gradient now **wins six settings of eight** on good answers, by 0.1 to 3.8 points, loses one and ties
+one. Three things put that in proportion:
+
+- For Critical it loses seven of eight, by up to 7.2 points.
+- Fixed 20 without modes still has more good answers than Gradient with modes in all eight, by 0.6 to 7.5
+  points. So Gradient wins where Shedding holds Fixed back, not because it finds a better limit.
+- These seeds had been run before. The default was chosen on other seeds, and to protect Critical, but this
+  isn't an independent test of Gradient.
 
 Not simulated: retries, callers that use Degraded to send cheaper requests, and several limiters in front of
 one backend.
@@ -589,12 +606,10 @@ Accepted as proposed at the end of Phase 0.
 7. **No queue time in `release`,** decided before Phase 3. DAGOR found it more reliable than latency, but
    many callers can't measure the backend's queue. Adding it later may change the signature.
 
-8. **The new modes stay,** although they failed two of three criteria: a cheaper trade, but a weaker one. The
-   numbers are under "Judging the change of modes".
+8. **Latency only counts under pressure,** and **gradual Shedding is a setting, off by default.** Both began as
+   one change, which failed two of its three criteria. The numbers are under "Telling the two changes apart".
 
 ## Open questions
 
-1. **Should the room be the caller's choice?** It buys good answers with some of Critical's, and only the caller
-   knows what those are worth.
-2. **Do the results hold with real threads and sockets?** The comparison is a simulation, and the adapters are
+1. **Do the results hold with real threads and sockets?** The comparison is a simulation, and the adapters are
    tested for correctness only.

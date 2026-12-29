@@ -46,16 +46,23 @@ priv fn reaches(s: Signals, t: Threshold) -> bool {
 
 /// In Shedding, how much work that isn't critical may be in flight after this window.
 ///
-/// The room halves while the signals are bad, down to `probe_slots`. Otherwise it grows by a twentieth of the
-/// limit, up to the limit. DAGOR also cuts quickly and grows slowly.
+/// It is always `probe_slots`, unless `gradual_shedding` is on. Then it halves while the signals are bad, down
+/// to `probe_slots`. Otherwise it grows by a twentieth of the limit, up to the limit. DAGOR also cuts quickly
+/// and grows slowly.
 priv fn next_room(room: u64, limit: u64, s: Signals, c: ModeConfig) -> u64 {
+    if !c.gradual_shedding { return c.probe_slots }
     if reaches(s, c.leave_shedding) { return std.num.max(room / 2, c.probe_slots) }
     if !s.may_improve { return room }
     std.num.max(std.num.min(room + std.num.max(limit / 20, 1), limit), c.probe_slots)
 }
 
-/// The mode after a window. `open` says whether Shedding has given back all of the limit, and `dwelt`
-/// says whether the current mode has lasted `min_dwell_ns`.
+/// The room when Shedding begins.
+priv fn first_room(limit: u64, c: ModeConfig) -> u64 {
+    if c.gradual_shedding { std.num.max(limit / 2, c.probe_slots) } else { c.probe_slots }
+}
+
+/// The mode after a window. `open` says whether Shedding may end: gradual Shedding first gives back all of the
+/// limit. `dwelt` says whether the current mode has lasted `min_dwell_ns`.
 ///
 /// Getting worse is immediate. Getting better takes one step at a time, and waits.
 priv fn next_mode(mode: Mode, dwelt: bool, open: bool, s: Signals, c: ModeConfig) -> Mode {

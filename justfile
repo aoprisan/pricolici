@@ -54,25 +54,38 @@ results:
     } > "$work/all"
     cp "$work/all" RESULTS.md
 
-# Compares the modes of an older commit with today's on fresh seeds, and rewrites RESULTS-modes.md.
-judge old="021729e":
+# Compares the modes of Phase 3 with their first change, on seeds of their own, and rewrites RESULTS-modes.md.
+judge:
     #!/usr/bin/env bash
     set -euo pipefail
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT
-    mkdir "$work/src"
-    git archive {{old}} core | tar x -C "$work/src"
-    cp -r demo "$work/src/"
-    pin=$(sed -n 's/^ *toolchain: \("[^"]*"\).*/\1/p' workspace.blood)
-    echo "Workspace { members: [\"core\", \"demo\"], toolchain: $pin }" > "$work/src/workspace.blood"
-    (cd "$work/src/core" && blood pkg lock --offline > /dev/null)
-    (cd "$work/src" && blood build --release demo.main -o "$work/old")
-    blood build --release demo.main -o "$work/new"
+    just at "$work" old 021729e
+    just at "$work" new b20f3bb
     for v in old new; do for s in slower fewer; do for load in 450 750 1200 2000; do
         echo "$v $s $load"
     done; done; done | xargs -P "$(nproc)" -L 1 bash -c '"$0/$1" raw "$2" "$3" | sed "s/^/$1 /" > "$0/$1-$2-$3"' "$work"
     cat "$work"/old-* "$work"/new-* | "$work/new" judge > "$work/tables"
     cat demo/judge-head.md "$work/tables" > RESULTS-modes.md
+
+# Builds today's demo with the core in DIR/src-NAME, as DIR/NAME.
+[private]
+demo-with dir name:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    src="{{dir}}/src-{{name}}"
+    cp -r demo "$src/"
+    pin=$(sed -n 's/^ *toolchain: \("[^"]*"\).*/\1/p' workspace.blood)
+    echo "Workspace { members: [\"core\", \"demo\"], toolchain: $pin }" > "$src/workspace.blood"
+    cd "$src/core" && blood pkg lock --offline > /dev/null
+    cd .. && blood build --release demo.main -o "{{dir}}/{{name}}"
+
+# The core of a commit, built as DIR/NAME.
+[private]
+at dir name commit:
+    mkdir "{{dir}}/src-{{name}}"
+    git archive {{commit}} core | tar x -C "{{dir}}/src-{{name}}"
+    just demo-with "{{dir}}" {{name}}
 
 # The core of commit b20f3bb without one or both of its changes to the modes, built as DIR/NAME.
 [private]
@@ -94,27 +107,33 @@ variant dir name undo_latency undo_room:
         swap limiter.blood 'l.room = std.num.max(limit / 2, probe_slots)' 'l.room = probe_slots'
         swap limiter.blood 'min_dwell_ns, l.room >= limit, signals' 'min_dwell_ns, true, signals'
     fi
-    cp -r demo "$src/"
-    pin=$(sed -n 's/^ *toolchain: \("[^"]*"\).*/\1/p' workspace.blood)
-    echo "Workspace { members: [\"core\", \"demo\"], toolchain: $pin }" > "$src/workspace.blood"
-    cd "$src/core" && blood pkg lock --offline > /dev/null
-    cd .. && blood build --release demo.main -o "{{dir}}/{{name}}"
+    just demo-with "{{dir}}" {{name}}
 
-# Undoing both changes must give the modes of Phase 3 exactly, or `just split` compares the wrong things.
+# Checks what `just split` compares, run by run. Undoing both changes must give the modes of Phase 3. Today's
+# core must give "only latency", or "both" with `gradual_shedding` on by default.
 split-control:
     #!/usr/bin/env bash
     set -euo pipefail
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT
+    just at "$work" phase3 021729e
     just variant "$work" neither yes yes
-    mkdir "$work/old" && git archive 021729e core | tar x -C "$work/old"
-    cp -r demo "$work/src-neither/workspace.blood" "$work/old/"
-    (cd "$work/old/core" && blood pkg lock --offline > /dev/null && cd .. && blood build --release demo.main -o "$work/phase3")
-    for v in neither phase3; do for s in slower fewer; do for load in 450 750 1200 2000; do
+    just variant "$work" latency no yes
+    just at "$work" both b20f3bb
+    for v in off on; do mkdir "$work/src-$v" && cp -r core "$work/src-$v/"; done
+    grep -qx '    pub gradual_shedding: bool = false,' core/config.blood
+    sed -i 's/pub gradual_shedding: bool = false/pub gradual_shedding: bool = true/' "$work/src-on/core/config.blood"
+    for v in off on; do just demo-with "$work" $v; done
+    for v in phase3 neither latency both off on; do for s in slower fewer; do for load in 450 850 1200; do
         echo "$v $s $load"
     done; done; done | xargs -P "$(nproc)" -L 1 bash -c '"$0/$1" raw "$2" "$3" > "$0/$1-$2-$3"' "$work"
-    cat "$work"/neither-* > "$work/a" && cat "$work"/phase3-* > "$work/b"
-    cmp "$work/a" "$work/b" && echo "ok: $(wc -l < "$work/a") runs are identical"
+    for v in phase3 neither latency both off on; do cat "$work/$v"-* > "$work/all-$v"; done
+    for pair in "neither phase3" "off latency" "on both"; do
+        read -r a b <<< "$pair"
+        cmp "$work/all-$a" "$work/all-$b"
+        echo "ok: $a = $b, in $(wc -l < "$work/all-$a") runs"
+    done
+    if cmp -s "$work/all-off" "$work/all-on"; then echo "error: the setting changes nothing" >&2; exit 1; fi
 
 # Judges the two changes to the modes apart, on seeds of their own, and rewrites RESULTS-split.md.
 split:

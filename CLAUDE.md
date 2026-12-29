@@ -28,9 +28,9 @@ An adaptive concurrency limiter library for Blood. Read DESIGN.md before changin
 - The library is in `core/`, the shared limiter in `tasks/`, the HTTP adapter in `http/`, and the simulator
   and demo in `demo/`. The pin stays in `workspace.blood`:
   0.0.25 refuses `toolchain` in a member's manifest.
-- `just results` rewrites RESULTS.md, and `just judge` RESULTS-modes.md. Run both after any change to the
-  core that could alter decisions, and commit whatever it says. `just split` compares fixed commits, so it only
-  changes with `demo/`.
+- `just results` rewrites RESULTS.md. Run it after any change to the core that could alter decisions, and
+  commit whatever it says. `just judge` and `just split` compare fixed commits, so they only change with
+  `demo/`. `just split-control` fails once the core decides differently from what they judged.
 
 ## Done means
 

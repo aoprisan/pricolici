@@ -109,9 +109,17 @@ pub struct ModeConfig {
     pub leave_shedding: Threshold = Threshold { overload: 100, latency: 2500 },
     /// A mode lasts at least this long before it gets better. At most one hour.
     pub min_dwell_ns: u64 = 5_000_000_000,
-    /// The least room that Shedding leaves for work that isn't critical. At least 1, since it may be the
-    /// only way to notice that the backend is healthy again.
+    /// How much work that isn't critical may be in flight in Shedding, or the least when
+    /// `gradual_shedding` is on. At least 1, since it may be the only way to notice that the backend is
+    /// healthy again.
     pub probe_slots: u64 = 2,
+    /// Whether Shedding lets in more work that isn't critical while the signals are good, and less while
+    /// they are bad.
+    ///
+    /// Off protects critical work best. On answers more requests in all, most of all when the limit is far
+    /// too high, but costs critical work some answers when the backend loses capacity. RESULTS-split.md has
+    /// the numbers, from a simulation.
+    pub gradual_shedding: bool = false,
 }
 
 /// Settings for one [[Limiter]].

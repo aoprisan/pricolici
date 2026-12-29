@@ -141,9 +141,9 @@ priv fn close_window(mut l: Limiter) {
             l.cuts = std.u64.wrapping_add(l.cuts, 1)
         }
     }
-    let probe_slots: u64 = 1
+    let first: u64 = 0
     let mode = if l.modes is .Some(c) {
-        probe_slots = c.probe_slots
+        first = first_room(limit, c)
         let latency = if recent_ns is .Some(ns) {
             Option.Some(latency_ratio(ns, l.latency.baseline))
         } else {
@@ -157,14 +157,14 @@ priv fn close_window(mut l: Limiter) {
             may_improve: resting,
         }
         if l.mode == .Shedding { l.room = next_room(l.room, limit, signals, c) }
-        next_mode(l.mode, l.mode_ns >= c.min_dwell_ns, l.room >= limit, signals, c)
+        next_mode(l.mode, l.mode_ns >= c.min_dwell_ns, !c.gradual_shedding || l.room >= limit, signals, c)
     } else {
         l.mode
     }
     if mode != l.mode {
         l.mode = mode
         l.mode_ns = 0
-        l.room = std.num.max(limit / 2, probe_slots)
+        l.room = first
     }
     l.window = Window { peak: total(l.in_flight) }
     l.refused = 0
