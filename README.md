@@ -54,6 +54,8 @@ during the trouble, against 41% with modes off. The price is fewer good answers 
 The modes were changed after a first comparison, and judged on new seeds. **The change failed two of its
 three criteria:** it gave more good answers, but protects critical work less when workers disappear.
 [RESULTS-modes.md](RESULTS-modes.md) has old and new side by side.
+Tested apart, one change, letting other work into Shedding, accounts for most of that loss:
+[RESULTS-split.md](RESULTS-split.md).
 
 [RESULTS.md](RESULTS.md) has every number, and [DESIGN.md](DESIGN.md#the-comparison) the method, which was
 fixed before the first run, and the faults it found.
@@ -162,4 +164,5 @@ just          # check, test, lint and refusals
 just demo 7   # the demo, with seed 7
 just results  # rewrites RESULTS.md, over 20 seeds
 just judge    # rewrites RESULTS-modes.md: the old modes against the new
+just split    # rewrites RESULTS-split.md: each change of modes by itself
 ```

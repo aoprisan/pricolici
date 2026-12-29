@@ -436,6 +436,29 @@ fault with a healthy service showed at 900 but not at 750.
 `just split-control` checks the method: with both changes undone, today's core must give exactly the results of
 Phase 3's, on the seeds of the previous comparison.
 
+**The room costs Critical its answers. The latency change doesn't, unless the room is there too.** All
+numbers are in [RESULTS-split.md](RESULTS-split.md). Critical's change in its worst setting, in points:
+
+| Limiter | Latency, alone | Room, alone | Both |
+|---|---|---|---|
+| Fixed 20 | -0.3 | -4.7 | -6.3 |
+| Gradient | -0.1 | -1.8 | -4.0 |
+
+- **They interact.** Added to the room, the latency change takes up to 4.0 more points from Critical with
+  Fixed 20, and 2.7 with Gradient. A likely reason, not checked, is that high latency by itself no longer
+  shrinks the room.
+- **There is no winner.** Neither change alone, nor both, meets all three criteria. Latency alone meets only
+  the third, and room alone and both meet only the second.
+- **Latency alone is close to free.** For Fixed 20, Gradient and AIMD it never loses good answers, and Critical
+  loses at most 0.5 points. But it wins only one setting of eight with Fixed 20, and four with Gradient.
+- **It doesn't cure the fault with a healthy service.** At 850 requests/s, Gradient with modes is 2.8 points
+  below no modes before the trouble. It was 8.2. The room makes no difference to this.
+- **The room gives most of the good answers,** up to 8.3 points with Fixed 20 and 20.8 with Fixed 100. When
+  service slows down, it also gives Fixed 20 more answers for Critical, by 0.3 to 5.2 points. The loss comes
+  when workers vanish.
+
+The modes haven't been changed because of this.
+
 Not simulated: retries, callers that use Degraded to send cheaper requests, and several limiters in front of
 one backend.
 
@@ -571,7 +594,7 @@ Accepted as proposed at the end of Phase 0.
 
 ## Open questions
 
-1. **Which of the two changes to the modes costs Critical its answers?** Testing them apart needs seeds and
-   loads that haven't been used yet.
+1. **Should the room be the caller's choice?** It buys good answers with some of Critical's, and only the caller
+   knows what those are worth.
 2. **Do the results hold with real threads and sockets?** The comparison is a simulation, and the adapters are
    tested for correctness only.
