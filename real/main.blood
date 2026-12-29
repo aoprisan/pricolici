@@ -8,7 +8,7 @@
 namespace real
 
 priv const USAGE: str =
-    "real serve ENTRY S MS | drive PORT ENTRY S MS LOAD SEED | sim ENTRY S MS LOAD SEED | report | recovery SEED"
+    "real serve ENTRY S MS | drive PORT ENTRY S MS LOAD SEED | sim ENTRY S MS LOAD SEED | report | recovery N"
 priv const USAGE_CPU: str =
     "real fill DB | speed DB T NAME SEED | serve-cpu DB NAME T MS | drive PORT NAME T MS LOAD SEED | cpu"
 

@@ -100,6 +100,11 @@ test "the report on the processor finds each claim that holds and each that does
     assert text.contains("against 100, no modes | 10.0 points more, on 10 of 10 seeds | holds |")
     assert !text.contains("doesn't")
 
+    // More requests of High priority don't change what Critical got.
+    let high = "real queries fixed-20-modes ${CPU_SEED} 1 1"
+    let text = cpu_report(good.replace("$high 100 ", "$high 900 ")) ?? ""
+    assert text.contains("| Queries, Fixed 20 | 10.0 points more, on 10 of 10 seeds | holds |")
+
     let bad = cpu_report(cpu_sample({ e, seed, part, rank =>
         if part == 1 && rank == 0 && e == 2 { if seed < CPU_SEED + 2 { 40 } else { 90 } }
         else if part == 0 && e == 2 { 44 }
@@ -115,6 +120,7 @@ test "the report on the processor finds each claim that holds and each that does
 
     assert cpu_report("") is .None
     assert cpu_report("$good$good") is .None
+    assert cpu_report("${good}real cores fixed-6-plain ${CPU_SEED} 0 0 100 50 0\n") is .None
     assert cpu_report(good.replace("speed cores fixed-6-plain ${CPU_SEED} 904 0 0 0 0\n", "")) is .None
     assert cpu_report(good.replace("real cores fixed-6-plain ${CPU_SEED} 0 0 100 50 0\n", "")) is .None
 }

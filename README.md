@@ -132,8 +132,9 @@ let still_out = pricolici.Limiter.close(move limiter)
   `.Gradient(pricolici.GradientConfig {})`.
 - Report timeouts as `.Overload`, so that AIMD and Gradient can cut the limit and the mode can change.
 - `limiter.mode()` says which form it has, so that you can serve cheaper responses in Degraded.
-- **Choose the limit well.** About twice the number of workers did well in the simulation. Modes make up for
-  part of a Fixed limit that is far too high, but [not all of it](RESULTS.md).
+- **Choose the limit well.** About twice the number of workers did well in the simulation. When the work
+  needs the processor, twice the number of cores was [too low](RESULTS-real-cpu.md) for a healthy service.
+  Modes make up for part of a Fixed limit that is far too high, but [not all of it](RESULTS.md).
 - **Modes are on by default.** They protect critical work and cost good answers overall: see
   [what to expect](#what-to-expect). `modes: .None` turns them off.
 - Under load, Gradient lets in less work for a moment every few seconds, to see whether latency is its own
@@ -193,10 +194,10 @@ provide { MyHandler, ByPath, std.sys.Clock.Live } {
 
 ## What to expect
 
-**A well-chosen fixed limit without modes answers the most requests.** In the simulation it gave more good
-answers than Gradient with modes in 6 of 8 settings. So use `.Fixed` if you know what your backend can take, and
-Gradient if you don't. With modes on both, Gradient gave more good answers than Fixed in six settings, but
-served critical requests worse in six.
+**Modes cost more than the choice of algorithm.** In the simulation, a well-chosen fixed limit without modes
+gave more good answers than Gradient with modes in 6 of 8 settings. With modes off for both, each won four
+of the eight. With modes on for both, Gradient gave more good answers in six, but served critical requests
+worse in six. So use `.Fixed` if you know what your backend can take, and Gradient if you don't.
 
 **Modes protect critical work.** With seven of ten workers gone, 98% of critical requests were answered in time,
 against 41% without modes. The price is fewer good answers overall.
@@ -206,8 +207,11 @@ against 41% without modes. The price is fewer good answers overall.
 recover more slowly still when the trouble lasts about 10 s: [DESIGN.md](DESIGN.md#only-after-shedding) says
 why.
 
-**Modes cost a healthy service little.** At 96% load, Gradient answered 0.3 points fewer with modes than
-without ([RESULTS-pressure.md](RESULTS-pressure.md)).
+**Modes can cost a healthy service a lot when the work needs the processor.** With queries on a real
+database, Gradient answered 6.0 points fewer with modes than without before any trouble, nearly all of it
+Low priority. The limiter takes short bursts for trouble. In the simulation the cost was 0.3 points
+([RESULTS-pressure.md](RESULTS-pressure.md)), so measure your own service, and set `modes: .None` if
+critical work doesn't need the protection.
 
 **`gradual_shedding: true`** lets some other work into Shedding. That gives more good answers, but costs
 critical work some when workers disappear ([RESULTS-split.md](RESULTS-split.md): "both" has it on, "only
@@ -215,7 +219,12 @@ latency" off).
 
 **A real HTTP server agrees with the simulation.** At 900 requests/s, modes gave critical requests 29 to 57
 points more good answers during the trouble, and cost a limit of 20 about 6 points overall, before recovery was
-made faster. The backend sleeps instead of computing, and it all runs on one machine.
+made faster. The backend there sleeps instead of computing.
+
+**With a backend that computes, only part of that holds** ([RESULTS-real-cpu.md](RESULTS-real-cpu.md)). Modes
+still gave critical requests 30 to 65 points more during the trouble, and a limit of 20 did far better than 100.
+But modes cost a healthy service more, as above, and Gradient without modes did best overall, ahead of Fixed.
+Both servers ran on one machine.
 
 The other numbers are in [RESULTS.md](RESULTS.md), [RESULTS-after.md](RESULTS-after.md) and
 [RESULTS-real.md](RESULTS-real.md). [DESIGN.md](DESIGN.md) has the method, the faults that it found, and

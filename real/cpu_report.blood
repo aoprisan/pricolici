@@ -139,7 +139,8 @@ pub fn cpu_report(text: str) -> Option<str> {
     out.push("| ${shown(gap)} points fewer | ${yes(gap <= 10)} |\n")
     for t in 0..2 {
         let (gain, wins) = better(b, t, 1, HIGH, 1, false)
-        out.push("| 4. A sensible limit helps during trouble | ${trouble_name(t)}, Fixed 20 against 100, no modes ")
+        out.push("| 4. A sensible limit helps during trouble | ${trouble_name(t)}, ")
+        out.push("Fixed 20 against 100, no modes ")
         out.push("| ${shown(gain)} points more, on $wins of $RUNS seeds | ${yes(gain >= 100 && wins >= 9)} |\n")
     }
 

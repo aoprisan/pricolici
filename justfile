@@ -315,4 +315,5 @@ real-check:
         cat "real/$name-head.md" <("$work/real" recovery "$first" < "real/$name-runs.txt") \
             | cmp - "RESULTS-real-$name.md"
     done
+    cat real/cpu-head.md <("$work/real" cpu < real/cpu-runs.txt) | cmp - RESULTS-real-cpu.md
     echo "ok: the results of the real server follow from their counts"

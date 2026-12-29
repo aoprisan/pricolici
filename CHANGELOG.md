@@ -3,6 +3,15 @@
 Before 1.0, any release may change the API or the limiter's decisions. Each one names the Blood version it
 needs.
 
+## Unreleased
+
+No change to the packages. A test with a backend that needs the processor corrects two things said about 0.1.0:
+
+- Modes can cost a healthy service much more than the simulation showed: 6.0 points of good answers, nearly all
+  of them Low priority.
+- Gradient without modes can answer more requests than a well-chosen fixed limit. It did in both settings
+  here, and in four of eight in the simulation.
+
 ## 0.1.0
 
 The first release, for Blood 0.0.25.

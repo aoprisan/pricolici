@@ -658,6 +658,40 @@ still count as due on time, and a real crowd of callers would only be harder on 
 
 The practice runs, on seeds 801 to 805, suggest that claims 2 and 3 may well fail here.
 
+**The result: claims 1 and 4 hold. Claims 2 and 3 don't.** The tables are in
+[RESULTS-real-cpu.md](RESULTS-real-cpu.md). The runs count: 19 of 1,197,510 requests were late or unanswered.
+
+- **Modes protect Critical** by 30 to 65 points during the trouble, on all ten seeds each time.
+- **Fixed at 20 is far better than 100** during the trouble, by 18 and 28 points.
+- **What modes cost Fixed at 20 overall isn't clear:** 0.7 and 2.2 points, on 5 and 8 of 10 seeds. They gain 12
+  and 9 points during the trouble, since refusing early wastes less work, and lose more than that outside it.
+- **Modes cost a healthy Gradient 6.0 points,** not 1.0. Before the trouble, Low got 77.5% good answers with
+  modes and 97.3% without. Fixed at 20 loses 5.3 points in the same way.
+
+**Why a healthy service pays.** Eight more runs, on seeds 821 to 828 with 40 s of the healthy part, logged
+the mode every 20 ms ([real/cpu-modes.txt](real/cpu-modes.txt): limiter, seed, seconds, mode, limit, in
+flight, recent and baseline latency in ms). That took a copy of the server whose `/out` also gave the mode.
+The limiter left Normal 28 times, 5 of them straight to Shedding, and spent 44% of the time outside it. It
+happened all through the runs, so it isn't a cold start. Latency was high each time, in 24 of the 28 at
+least three times the baseline, and the mode then lasted 5 s or more.
+
+The likely reason, not yet tested, is that queries share the cores. With 20 on three cores, each takes about
+seven times as long as alone. In the sleeping backend a limit of 20 only doubles the latency. So here a burst
+that fills the limit for one window can look like trouble: latency is over twice the baseline, and requests are
+refused. The machine's slow spells add more such moments.
+
+**Not among the claims,** and so weaker evidence:
+
+- Gradient without modes gave the most good answers in both kinds of trouble: 6.2 and 2.9 points more than Fixed
+  at 20 without modes, on 10 and 9 of 10 seeds. With the sleeping backend the gaps were 0.5 and 1.5.
+- Twice the cores was too low a limit for a healthy service: Fixed at 6 answered 7 to 9 points fewer than 20. It
+  did better during the trouble, by 21 and 6 points. The simulator's rule of twice the workers doesn't carry
+  over to cores.
+
+What this can't show: more than one server, a network with delays, work that waits as well as computes, or a
+machine with a steady speed. Ten seconds healthy is also short next to a stay of 5 s in a mode, though in
+the 40 s runs the limiter kept leaving Normal.
+
 ## A slow recovery
 
 After the trouble, a Fixed limit of 20 with modes took seconds to get back to normal, in the simulation and on

@@ -36,6 +36,7 @@ An adaptive concurrency limiter library for Blood. Read DESIGN.md before changin
   real-after` take 5 minutes each on an idle machine and give other numbers each time, so don't run them
   again to get better ones. If you do rerun one, commit what it says. `just real-check` checks their results
   against the counts kept in `real/`.
+- `just real-cpu` does the same with queries that need the processor. It takes 70 minutes on 4 idle cores.
 - `examples/` has a program for each package. `just examples` installs them from a Git copy with the
   manifests in README.md, and catches what a workspace lets through, such as a missing capability. For a
   release, change the version in every `package.blood`, those manifests and CHANGELOG.md. Only the owner
