@@ -1,7 +1,8 @@
 /// Compares two versions of the limiter, each built separately, from counts that they print.
 namespace demo
 
-/// Counts for one run: all requests, Critical ones, and those that arrived before the trouble.
+/// Counts for one run: all requests, Critical ones, those that arrived before the trouble, and those that
+/// arrived in the 10 s after it.
 @derive(Copy, Eq, Show)
 priv struct Count {
     offered: u64 = 0,
@@ -10,7 +11,12 @@ priv struct Count {
     critical_good: u64 = 0,
     early: u64 = 0,
     early_good: u64 = 0,
+    after: u64 = 0,
+    after_good: u64 = 0,
 }
+
+/// How long after the trouble counts as recovering.
+priv const AFTER_NS: u64 = 10_000 * MS
 
 /// One line for each entry, and for each of 20 seeds from `first`.
 pub fn counts(scenario: Scenario, load: u64, first: u64) -> str fails { pricolici.ConfigError } {
@@ -31,10 +37,14 @@ pub fn counts(scenario: Scenario, load: u64, first: u64) -> str fails { pricolic
                     c.early += sum(s.offered)
                     c.early_good += sum(s.good)
                 }
+                if at * SLICE_NS >= 2 * PART_NS && at * SLICE_NS < 2 * PART_NS + AFTER_NS {
+                    c.after += sum(s.offered)
+                    c.after_good += sum(s.good)
+                }
                 at += 1
             }
             out.push("$name $load $i ${seed - first} ${c.offered} ${c.good} ${c.critical}")
-            out.push(" ${c.critical_good} ${c.early} ${c.early_good}\n")
+            out.push(" ${c.critical_good} ${c.early} ${c.early_good} ${c.after} ${c.after_good}\n")
         }
     }
     out
@@ -49,9 +59,9 @@ priv fn read(text: str, names: [str], loads: [u64; 4]) -> Option<Vec<Count>> {
     for line in text.lines() {
         let word: Vec<str> = []
         for w in line.split(" ") { word.push(w.clone()) }
-        if word.len() != 11 { return .None }
+        if word.len() != 13 { return .None }
         let n: Vec<u64> = []
-        for i in 2..11 { n.push(number(word[i]) ?? { return .None }) }
+        for i in 2..13 { n.push(number(word[i]) ?? { return .None }) }
         let version = names.len()
         for i in 0..names.len() { if names[i] == word[0] { version = i } }
         let load = loads.len()
@@ -64,6 +74,7 @@ priv fn read(text: str, names: [str], loads: [u64; 4]) -> Option<Vec<Count>> {
         if runs[at].offered > 0 { return .None }
         runs[at] = Count {
             offered: n[3], good: n[4], critical: n[5], critical_good: n[6], early: n[7], early_good: n[8],
+            after: n[9], after_good: n[10],
         }
     }
     for i in 0..runs.len() {

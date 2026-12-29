@@ -95,3 +95,42 @@ test "the report finds each claim that holds and each that doesn't" {
     assert report("${good}sim slower 0 ${FIRST_SEED} 0 0 100 50 0\n") is .None
     assert report(good.replace("check fewer 3 ${FIRST_SEED} 1 0 1000 0 0\n", "")) is .None
 }
+
+/// New Fixed 20 gains `gain` in 100 after the trouble, and Critical loses `lost` during it.
+priv fn two_versions(gain: u64, lost: u64) -> str {
+    let out = ""
+    for v in ["old", "new"] {
+        for s in ["slower", "fewer"] {
+            for e in [0u64, 2] {
+                for seed in RECOVERY_SEED..RECOVERY_SEED + RUNS {
+                    for part in 0..3 {
+                        for rank in 0..4 {
+                            let good: u64 = if v == "old" || e == 2 { 50 }
+                                else if part == 2 { 50 + gain }
+                                else if part == 1 && rank == 0 && s == "fewer" { 50 - lost }
+                                else { 50 }
+                            out.push("$v real $s $e $seed $part $rank 100 $good 0\n")
+                        }
+                    }
+                    out.push("$v check $s $e $seed 1 0 1000 0 0\n$v sim $s $e $seed 0 0 100 1 0\n")
+                }
+            }
+        }
+    }
+    out
+}
+
+test "a faster recovery is held to both claims" {
+    let good = two_versions(3, 3)
+    let text = recovery(good) ?? ""
+    assert text.contains("late or never answered: 80 of 80000. The runs count.")
+    assert text.contains("| 3.0 points more good answers in the 10 s after the trouble | holds |")
+    assert text.contains("left, Fixed 20 | -3.0 points more | holds |")
+    assert text.contains("| Fixed 20 | Fewer | 50.0 | 53.0 | 10 of 10 | 50.0 | 47.0 | 50.0 | 50.8 |")
+    assert text.contains("| Gradient | Slower | 50.0 | 50.0 | 0 of 10 |")
+    let text = recovery(two_versions(2, 4)) ?? ""
+    assert text.contains("| 2.0 points more good answers in the 10 s after the trouble | **doesn't hold** |")
+    assert text.contains("-4.0 points more | **doesn't hold** |")
+    assert recovery("$good$good") is .None
+    assert recovery("") is .None
+}

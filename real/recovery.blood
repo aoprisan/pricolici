@@ -1,0 +1,94 @@
+/// Compares recovery on the real server before and after Degraded's shorter wait.
+namespace real
+
+/// None of these seeds had been run when they were chosen.
+priv const RECOVERY_SEED: u64 = 921
+
+/// Reads the lines of `real drive`, each with `old` or `new` in front, for Fixed 20 and Gradient with modes.
+/// Returns Markdown. Skips the simulator's lines. `None` if anything is missing.
+pub fn recovery(text: str) -> Option<str> {
+    // By version, scenario, entry (0 or 1), seed and part.
+    let counts: Vec<Count> = Vec.filled(2 * 2 * 2 * RUNS * 3, Count {})
+    let lines: Vec<u64> = Vec.filled(counts.len(), 0)
+    let checks: u64 = 0
+    let amiss: u64 = 0
+    let asked: u64 = 0
+    for line in text.lines() {
+        let word: Vec<str> = []
+        for w in line.split(" ") { word.push(w.clone()) }
+        if word.len() != 10 { return .None }
+        if word[1] == "sim" { continue }
+        let version: u64 = if word[0] == "old" { 0 } else if word[0] == "new" { 1 } else { return .None }
+        let scenario: u64 = if word[2] == "slower" { 0 } else if word[2] == "fewer" { 1 } else { return .None }
+        let n: Vec<u64> = []
+        for i in 3..10 { n.push(number(word[i]) ?? { return .None }) }
+        if (n[0] != 0 && n[0] != 2) || n[1] < RECOVERY_SEED || n[1] >= RECOVERY_SEED + RUNS { return .None }
+        if word[1] == "check" {
+            checks += 1
+            amiss += n[2] + n[3]
+            asked += n[4]
+            continue
+        }
+        if word[1] != "real" || n[2] >= 3 || n[3] >= 4 || n[5] > n[4] { return .None }
+        let at = spot(version, scenario, n[0] / 2, n[1] - RECOVERY_SEED) + n[2]
+        let critical = if n[3] == 0 { n[4] } else { 0 }
+        let critical_good = if n[3] == 0 { n[5] } else { 0 }
+        include(mut counts[at], Count { offered: n[4], good: n[5], critical, critical_good })
+        lines[at] += 1
+    }
+    for n in lines { if n != 4 { return .None } }
+    if checks != 2 * 2 * 2 * RUNS { return .None }
+
+    let enough = amiss * 1000 <= asked
+    let out = "Requests sent over 5 ms late or never answered: $amiss of $asked. "
+    out.push(if enough { "The runs count.\n\n" } else { "**Too many: these runs don't count.**\n\n" })
+    let old = Count {}
+    let new = Count {}
+    for scenario in 0..2 {
+        include(mut old, pooled(counts, 0, scenario, 0, 2))
+        include(mut new, pooled(counts, 1, scenario, 0, 2))
+    }
+    let gain = good_share(new) - good_share(old)
+    let a = critical_share(pooled(counts, 0, 1, 0, 1))
+    let b = critical_share(pooled(counts, 1, 1, 0, 1))
+    out.push("| Claim | Measured | |\n|---|---|---|\n")
+    out.push("| 1. Fixed 20 recovers faster | ${shown(gain)} points more good answers in the 10 s after ")
+    out.push("the trouble | ${yes(gain >= 30)} |\n")
+    out.push("| 2. Critical stays protected with 3 workers left, Fixed 20 | ${shown(b - a)} points more ")
+    out.push("| ${yes(b - a >= -30)} |\n\n")
+    out.push("| Limiter | Trouble | Good after, %: old | new | seeds better | Critical during, %: old | new ")
+    out.push("| Good overall, %: old | new |\n|---|---|---|---|---|---|---|---|---|\n")
+    for entry in 0..2 {
+        for scenario in 0..2 {
+            let better: u64 = 0
+            for s in 0..RUNS {
+                let before = counts[spot(0, scenario, entry, s) + 2]
+                if good_share(counts[spot(1, scenario, entry, s) + 2]) > good_share(before) { better += 1 }
+            }
+            let name = entries()[entry * 2].name()
+            out.push("| $name | ${scenario_name(scenario)}")
+            for v in 0..2 { out.push(" | ${shown(good_share(pooled(counts, v, scenario, entry, 2)))}") }
+            out.push(" | $better of $RUNS")
+            for v in 0..2 { out.push(" | ${shown(critical_share(pooled(counts, v, scenario, entry, 1)))}") }
+            for v in 0..2 { out.push(" | ${shown(good_share(pooled(counts, v, scenario, entry, 3)))}") }
+            out.push(" |\n")
+        }
+    }
+    .Some(out)
+}
+
+/// Where the first part of a run is.
+priv fn spot(version: u64, scenario: u64, entry: u64, seed: u64) -> u64 {
+    (((version * 2 + scenario) * 2 + entry) * RUNS + seed) * 3
+}
+
+/// One part over all seeds, or all three parts if `part` is 3.
+priv fn pooled(counts: [Count], version: u64, scenario: u64, entry: u64, part: u64) -> Count {
+    let c = Count {}
+    for s in 0..RUNS {
+        for p in 0..3 {
+            if part == 3 || p == part { include(mut c, counts[spot(version, scenario, entry, s) + p]) }
+        }
+    }
+    c
+}

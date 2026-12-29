@@ -46,8 +46,8 @@ test "judging needs a complete set of counts, from the same traffic" {
         for load in FRESH_LOADS {
             for e in 0..judged().len() {
                 for seed in 0..SEEDS {
-                    old.push("old $s $load $e $seed 100 50 10 5 40 30\n")
-                    new.push("new $s $load $e $seed 100 60 10 4 40 40\n")
+                    old.push("old $s $load $e $seed 100 50 10 5 40 30 20 10\n")
+                    new.push("new $s $load $e $seed 100 60 10 4 40 40 20 10\n")
                 }
             }
         }
@@ -72,7 +72,7 @@ test "splitting finds which change costs Critical" {
             for load in SPLIT_LOADS {
                 for e in 0..judged().len() {
                     for seed in 0..SEEDS {
-                        text.push("${versions[v]} $s $load $e $seed 1000 $good 100 $critical 400 390\n")
+                        text.push("${versions[v]} $s $load $e $seed 1000 $good 100 $critical 400 390 200 190\n")
                     }
                 }
             }
@@ -113,7 +113,7 @@ test "the fix for a healthy service is held to each criterion" {
                         let worse = v == "new" && e == 0 && s == "fewer" && load <= 800
                         let good: u64 = if worse { 499 } else { 500 }
                         let critical: u64 = if worse { 978 } else { 999 }
-                        text.push("$v $s $load $e $seed 3000 $good 1000 $critical 1000 $early\n")
+                        text.push("$v $s $load $e $seed 3000 $good 1000 $critical 1000 $early 200 190\n")
                     }
                 }
             }
@@ -126,4 +126,37 @@ test "the fix for a healthy service is held to each criterion" {
     assert table.contains("2. Gradient, good answers in 8 settings | | 0 wins, 0 losses | met |")
     assert table.contains("3. Fixed 20, Critical in its worst setting | | -2.1 | **not met** |")
     assert table.contains("3. Gradient, Critical in its worst setting | | +0.0 | met |")
+}
+
+test "a shorter wait is held to each criterion" {
+    let text = ""
+    for v in ["old", "new"] {
+        for s in ["slower", "fewer"] {
+            for load in RECOVERY_LOADS {
+                for e in 0..judged().len() {
+                    for seed in 0..SEEDS {
+                        // Fixed 20 gains 4.0 points after the trouble, and Gradient 3.0 but for one loss. The
+                        // load that nothing recovers from would spoil both means.
+                        let bad = e == 1 && s == "slower" && load == 550
+                        let usual: i64 = if e == 0 { 40 } else { 30 }
+                        let gain: i64 = if load == 1400 { -90 } else if bad { -10 } else { usual }
+                        let after = if v == "new" { 800 + gain } else { 800 }
+                        let good: u64 = if v == "new" && e == 1 && load < 900 { 499 } else { 500 }
+                        let critical: u64 = if v == "new" && load == 1400 { 979 - e } else { 1000 }
+                        text.push("$v $s $load $e $seed 3000 $good 1000 $critical 1000 900 1000 $after\n")
+                    }
+                }
+            }
+        }
+    }
+    let table = recovery(text) ?? ""
+    assert table.contains("| 1. Fixed 20, good answers in the 10 s after the trouble")
+    assert table.contains("mean of 6 settings | +4.0, 0 losses | met |")
+    assert table.contains("mean of 6 settings | +2.3, 1 losses | **not met** |")
+    assert table.contains("Fixed 20, good answers over the whole run in 8 settings | 0 wins, 0 losses | met |")
+    assert table.contains("in 8 settings | 0 wins, 4 losses | **not met** |")
+    assert table.contains("Fixed 20, Critical over the whole run in its worst setting | -2.1 | **not met**")
+    assert table.contains("Gradient, Critical over the whole run in its worst setting | -2.2 | **not met**")
+    assert table.contains("| Fixed 20 | Fewer, 820/s | 80.0 | 84.0 | **wins** +4.0 (20 of 20) |")
+    assert recovery("") is .None
 }

@@ -110,7 +110,7 @@ variant dir name undo_latency undo_room:
     just demo-with "{{dir}}" {{name}}
 
 # Checks what `just split` compares, run by run. Undoing both changes must give the modes of Phase 3. Today's
-# core, with `enter_degraded.pressure` at 50, must give "only latency", or "both" with `gradual_shedding` on too.
+# core, with `enter_degraded.pressure` at 50 and `degraded_dwell_ns` at 5 s, must give "only latency", or "both" with `gradual_shedding` on too.
 split-control:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -121,9 +121,12 @@ split-control:
     just variant "$work" latency no yes
     just at "$work" both b20f3bb
     grep -q 'latency: 2000, pressure: 300 },$' core/config.blood
+    grep -qx '    pub degraded_dwell_ns: u64 = 2_000_000_000,' core/config.blood
     for v in off on; do
         mkdir "$work/src-$v" && cp -r core "$work/src-$v/"
         sed -i 's/latency: 2000, pressure: 300 }/latency: 2000, pressure: 50 }/' "$work/src-$v/core/config.blood"
+        sed -i 's/degraded_dwell_ns: u64 = 2_000_000_000/degraded_dwell_ns: u64 = 5_000_000_000/' \
+            "$work/src-$v/core/config.blood"
     done
     grep -qx '    pub gradual_shedding: bool = false,' core/config.blood
     sed -i 's/pub gradual_shedding: bool = false/pub gradual_shedding: bool = true/' "$work/src-on/core/config.blood"
@@ -192,6 +195,31 @@ pressure:
         printf '## Against the first fix\n\n' && cat "$work/tables-lasting"
     } > RESULTS-pressure.md
 
+# Judges Degraded's shorter wait, on seeds of its own, and rewrites RESULTS-recovery.md.
+recovery:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    just at "$work" old e9636f7
+    just at "$work" new 67cfe02
+    for v in old new; do for s in slower fewer; do for load in 550 820 980 1400; do
+        echo "$v $s $load"
+    done; done; done | xargs -P "$(nproc)" -L 1 bash -c '"$0/$1" raw "$2" "$3" | sed "s/^/$1 /" > "$0/$1-$2-$3"' "$work"
+    cat "$work"/old-* "$work"/new-* | "$work/new" recovery > "$work/tables"
+    cat demo/recovery-head.md "$work/tables" > RESULTS-recovery.md
+
+# Today's real server with the library of a commit, built as DIR/NAME/real.
+[private]
+real-at dir name commit:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    src="{{dir}}/src-{{name}}"
+    mkdir "$src" "{{dir}}/{{name}}"
+    git archive {{commit}} core tasks http | tar x -C "$src"
+    cp -r demo real workspace.blood package.lock "$src/"
+    cd "$src" && blood build --release real.main -o "{{dir}}/{{name}}/real"
+
 # Repeats the experiment with a real HTTP server, sockets and threads, and rewrites RESULTS-real.md and the
 # counts in real/runs.txt. Takes 5 minutes; leave the machine alone meanwhile. The numbers differ each time.
 real:
@@ -199,17 +227,38 @@ real:
     set -euo pipefail
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT
-    blood build --release real.main -o "$work/real"
+    just real-at "$work" then e9636f7
     export part=10000 load=900
     # One seed at a time, and all eight settings at once, so that any noise from outside hits them alike.
     for seed in $(seq 911 920); do
         for s in slower fewer; do for entry in 0 1 2 3; do echo "$entry $s $seed"; done; done \
-            | xargs -P 8 -L 1 real/one.sh "$work"
+            | xargs -P 8 -L 1 real/one.sh "$work/then"
     done
-    cat "$work"/counts-* > "$work/all"
-    "$work/real" report < "$work/all" > "$work/tables"
+    cat "$work"/then/counts-* > "$work/all"
+    "$work/then/real" report < "$work/all" > "$work/tables"
     cat real/head.md "$work/tables" > RESULTS-real.md
     cp "$work/all" real/runs.txt
+
+# Compares recovery on the real server before and after Degraded's shorter wait, and rewrites
+# RESULTS-real-recovery.md and real/recovery-runs.txt. Takes 5 minutes, like `just real`.
+real-recovery:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    just real-at "$work" old e9636f7
+    just real-at "$work" new 67cfe02
+    export part=10000 load=900
+    # Old and new at the same time, so that any noise from outside hits them alike.
+    for seed in $(seq 921 930); do
+        for s in slower fewer; do for entry in 0 2; do for v in old new; do
+            echo "$work/$v $entry $s $seed"
+        done; done; done | xargs -P 8 -L 1 real/one.sh
+    done
+    for v in old new; do cat "$work/$v"/counts-* | sed "s/^/$v /"; done > "$work/all"
+    "$work/new/real" recovery < "$work/all" > "$work/tables"
+    cat real/recovery-head.md "$work/tables" > RESULTS-real-recovery.md
+    cp "$work/all" real/recovery-runs.txt
 
 # Checks that RESULTS-real.md still follows from the counts that were kept.
 real-check:

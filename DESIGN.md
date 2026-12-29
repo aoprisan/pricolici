@@ -258,8 +258,8 @@ and no window both enters and leaves a mode.
 
 ### Transition table
 
-`dwell` means that at least `min_dwell_ns` (*provisional:* 5 s) has passed since the current mode was
-entered.
+`dwell` means that the current mode has lasted at least `shedding_dwell_ns` (*provisional:* 5 s) in Shedding, or
+`degraded_dwell_ns` (*provisional:* 2 s) in Degraded. "A slow recovery" says why they differ.
 
 | From | When a window closes | To |
 |---|---|---|
@@ -577,7 +577,8 @@ judge it.
 - **Callers:** another process, which sends each request when it is due, however slow the server is. An answer
   is good if it is 200 and arrives within 100 ms of when the request was due.
 - **Load:** 900 requests/s for 10 s healthy, 10 s in trouble (service time triples, or seven of ten workers
-  disappear) and 10 s healthy again. That is shorter than the simulator's 40 s, and twice `min_dwell_ns`.
+  disappear) and 10 s healthy again. That is shorter than the simulator's 40 s, and twice the shortest stay
+  in a mode.
 - **Limiters:** Fixed at 20 and Gradient, each with and without modes, on ten seeds that haven't been run: 911
   to 920. All eight settings of a seed run at the same time.
 - **Beside it:** the simulator, with exactly the same arrivals, work and settings.
@@ -617,6 +618,47 @@ with them (+1.9 and +2.4, on 10 and 7 of 10 seeds). The simulator says the same 
 
 What this can't show: work that needs CPU, a network with delays or losses, or more than one server. Backend
 workers sleep, and callers and server share one machine.
+
+## A slow recovery
+
+After the trouble, a Fixed limit of 20 with modes took seconds to get back to normal, in the simulation and on
+the real server. Both modes then lasted at least 5 s, so stepping from Shedding through Degraded could take 10.
+
+**What was measured,** on seeds 1 to 20, for Fixed at 20 and 900 requests/s with three workers left:
+
+| Shedding lasts | Degraded lasts | Good in the 10 s after, % | Critical good during the trouble, % |
+|---|---|---|---|
+| 5 s | 5 s | 72.2 | 98.3 |
+| 5 s | 2 s | 77.9 | 98.3 |
+| 5 s | 1 s | 79.8 | 98.3 |
+| 2 s | 5 s | 77.0 | 95.5 |
+| 1 s | 1 s | 93.3 | 88.5 |
+| no modes | | 96.7 | 41.0 |
+
+After the trouble it spent 2.2 s on average in Shedding, and 5.1 s in Degraded.
+
+**Shedding's wait buys protection.** The limiter can only tell that trouble is over by letting work in, and
+each try during the trouble makes Critical wait behind that work. **Degraded's wait buys little:** if the
+trouble isn't over, the overload shows within a window or two, and Shedding is back.
+
+**The change:** each mode has its own wait, and Degraded's is 2 s. At 1 s it recovers a little faster still, but
+in an overload that never ends (1500 requests/s), where Degraded does protect Critical, that cost Critical up
+to 2.0 points over the run instead of 1.2. These seeds were spent on choosing, so they prove nothing.
+
+**How it is judged.** This was committed before the runs. `just recovery` compares it with a wait of 5 s, on
+seeds 501 to 520 and at 550, 820, 980 and 1400 requests/s, none of which had been run:
+
+1. **Faster recovery.** In the 10 s after the trouble, averaged over the six settings below 1000 requests/s,
+   Fixed 20 gives at least 4.0 points more good answers and Gradient at least 2.0. Neither loses a setting.
+2. **No fewer good answers overall.** Fixed 20 and Gradient each lose at most one of the eight settings.
+3. **Critical keeps its protection.** Over the whole run, neither loses more than 2.0 points in any setting.
+
+`just real-recovery` then runs both on the real server, as in "A real server", on seeds 921 to 930. Noise is
+larger there, so it has only two claims, both for Fixed 20:
+
+1. In the 10 s after the trouble, it gives at least 3.0 points more good answers, over both kinds of trouble.
+2. With three workers left, Critical gets at most 3.0 points fewer during the trouble. When service slows
+   instead, Critical varied from 48% to 94% between seeds, so ten seeds can't tell; that is only reported.
 
 ## What the compiler does and doesn't enforce
 

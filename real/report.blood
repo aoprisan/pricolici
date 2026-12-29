@@ -9,7 +9,7 @@ pub const RUNS: u64 = 10
 @derive(Copy, Eq, Show)
 priv struct Count { offered: u64 = 0, good: u64 = 0, critical: u64 = 0, critical_good: u64 = 0 }
 
-priv fn Count.add(mut c: Count, other: Count) {
+priv fn include(mut c: Count, other: Count) {
     c.offered += other.offered
     c.good += other.good
     c.critical += other.critical
@@ -64,7 +64,7 @@ priv fn read(text: str) -> Option<Book> {
         seen[at * 4 + n[3]] = true
         let critical = if n[3] == 0 { n[4] } else { 0 }
         let critical_good = if n[3] == 0 { n[5] } else { 0 }
-        Count.add(mut b.counts[at], Count { offered: n[4], good: n[5], critical, critical_good })
+        include(mut b.counts[at], Count { offered: n[4], good: n[5], critical, critical_good })
     }
     for x in seen { if !x { return .None } }
     for x in checks { if !x { return .None } }
@@ -81,7 +81,8 @@ priv fn total(b: Book, k: Key, seed: u64, part: u64) -> Count {
     let c = Count {}
     for s in 0..RUNS {
         for p in 0..3 {
-            if (seed == RUNS || s == seed) && (part == 3 || p == part) { c.add(b.counts[place(k, s, p)]) }
+            let wanted = (seed == RUNS || s == seed) && (part == 3 || p == part)
+            if wanted { include(mut c, b.counts[place(k, s, p)]) }
         }
     }
     c
@@ -138,8 +139,8 @@ pub fn report(text: str) -> Option<str> {
     let with = Count {}
     let without = Count {}
     for scenario in 0..2 {
-        with.add(total(b, Key { kind: REAL, scenario, entry: 2 }, RUNS, 0))
-        without.add(total(b, Key { kind: REAL, scenario, entry: 3 }, RUNS, 0))
+        include(mut with, total(b, Key { kind: REAL, scenario, entry: 2 }, RUNS, 0))
+        include(mut without, total(b, Key { kind: REAL, scenario, entry: 3 }, RUNS, 0))
     }
     let gap = good_share(without) - good_share(with)
     out.push("| 3. Modes cost a healthy service little | Before trouble, Gradient ")

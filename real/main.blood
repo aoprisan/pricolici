@@ -1,9 +1,10 @@
-/// `real serve` runs a server and prints its port. `real drive` sends it traffic and prints counts, `real sim`
-/// prints those of the simulator for the same traffic, and `real report` turns both into Markdown.
+/// `real serve` runs a server and prints its port. `real drive` sends it traffic and prints counts, and
+/// `real sim` prints those of the simulator for the same traffic. `real report` turns both into Markdown, and
+/// `real recovery` compares two versions.
 namespace real
 
 priv const USAGE: str =
-    "usage: real serve ENTRY S MS | drive PORT ENTRY S MS LOAD SEED | sim ENTRY S MS LOAD SEED | report"
+    "real serve ENTRY S MS | drive PORT ENTRY S MS LOAD SEED | sim ENTRY S MS LOAD SEED | report|recovery"
 
 /// The two algorithms, each with and without modes.
 pub fn entries() -> Vec<demo.Entry> {
@@ -135,9 +136,10 @@ pub fn main() -> u8 {
         if a.len() == 4 && a[0] == "serve" { return serve_command(a) }
         if a.len() == 7 && a[0] == "drive" { return drive_command(a) }
         if a.len() == 6 && a[0] == "sim" { return sim_command(a) }
-        if a.len() == 1 && a[0] == "report" {
+        if a.len() == 1 && (a[0] == "report" || a[0] == "recovery") {
             let input = std.sys.Stdio.read_all_bytes(16_000_000) catch { std.sys.IoError { .. } => return 1 }
-            match report(std.bytes.Bytes.into_str_lossy(move input)) {
+            let text = std.bytes.Bytes.into_str_lossy(move input)
+            match (if a[0] == "report" { report(text) } else { recovery(text) }) {
                 .Some(text) => return print(text)
                 .None => { std.sys.Stdio.eprintln("error: the counts are malformed or incomplete"); return 1 }
             }
