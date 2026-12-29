@@ -819,6 +819,32 @@ now, so it can hardly gain 2.0. The second is the one that matters.
 
 None of these seeds had been run when this was committed.
 
+**The result in the simulator: 8 of 12 criteria are met.** All numbers are in
+[RESULTS-bursts.md](RESULTS-bursts.md).
+
+1. **Met.** Before the trouble, modes cost Gradient nothing at 420 requests/s on shared cores. It was 2.4
+   points. At 470, 94% of capacity, good answers rise from 88.4% to 94.8%.
+2. **Met, but for Fixed 20 in front of a queue.** It loses in two settings where one was allowed, by 0.1
+   points each. On shared cores both limiters win six settings of eight and lose none.
+3. **Met only for Fixed 20 in front of a queue.** Beyond capacity Critical loses 2.8 points with Fixed 20
+   and 3.4 with Gradient on shared cores, and 4.6 with Gradient in front of a queue. In every setting below
+   capacity it loses at most 1.0. This was expected.
+
+**The result on the real server: 3 of 6 checks hold.** All numbers are in
+[RESULTS-real-bursts.md](RESULTS-real-bursts.md). The runs count: 45 of 715,062 requests were late or
+unanswered.
+
+1. **Not met.** Before the trouble Fixed 20 gains 2.4 points on 6 of 10 seeds, and Gradient 3.8 on 7. Nine
+   were needed.
+2. **Met for Fixed 20,** which does 0.6 points better with modes than without, no more than noise. **Just
+   missed for Gradient:** 1.1 points, where 1.0 was allowed. With the old rule it was 4.9 in the same runs.
+3. **Met.** Critical loses nothing during the trouble.
+
+**Why it stays:** false alarms hit any busy service, and this removes most of them, in the simulator and on
+the server. The loss needs a backend that gets more than it can do for a long time without many timeouts. If
+yours does, and critical work matters more than the rest, set both `enter_degraded.pressure` and
+`enter_shedding.pressure` to 300.
+
 ## A slow recovery
 
 After the trouble, a Fixed limit of 20 with modes took seconds to get back to normal, in the simulation and on

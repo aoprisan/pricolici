@@ -415,4 +415,5 @@ real-check:
     done
     cat real/cpu-head.md <("$work/real" cpu < real/cpu-runs.txt) | cmp - RESULTS-real-cpu.md
     cat real/alarm-head.md <("$work/real" alarms < real/alarm-runs.txt) | cmp - RESULTS-real-alarms.md
+    cat real/burst-head.md <("$work/real" bursts < real/burst-runs.txt) | cmp - RESULTS-real-bursts.md
     echo "ok: the results of the real server follow from their counts"

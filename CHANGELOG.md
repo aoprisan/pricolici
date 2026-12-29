@@ -9,13 +9,17 @@ needs.
   (`ModeConfig.enter_degraded.overload` is 200, not 50). A healthy service whose requests share cores has a few
   timeouts whenever a burst arrives. It helps a Fixed limit most. Critical work gets up to 4.3 points fewer good
   answers with Gradient while a queued backend is slow. Set it to 50 for the old behaviour.
-- A config that sets `enter_shedding.overload` to 200 or less must now set `enter_degraded.overload` too, or
-  it is refused.
+- **Fewer still.** High latency now counts as trouble only when 50% of requests fail or are refused, not 30%
+  (`pressure` is 500, not 300, in both `enter_degraded` and `enter_shedding`). It helps Gradient most. The
+  price is that critical work gets up to 4.6 points fewer good answers when more arrives than the backend
+  can do. Set both to 300 for the old behaviour.
+- A config that sets `enter_shedding.overload` to 200 or less, or `enter_shedding.pressure` below 500, must
+  now set the same level in `enter_degraded` too, or it is refused.
 
 A test with a backend that needs the processor also corrects two things said about 0.1.0:
 
 - Modes can cost a healthy service much more than the simulation showed: 6.0 points of good answers with
-  Gradient, nearly all of them Low priority. The change above doesn't cure that.
+  Gradient, nearly all of them Low priority. After the changes above it is 1.1.
 - Gradient without modes can answer more requests than a well-chosen fixed limit. It did in both settings
   here, and in four of eight in the simulation.
 

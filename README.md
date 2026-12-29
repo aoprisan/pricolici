@@ -197,7 +197,7 @@ provide { MyHandler, ByPath, std.sys.Clock.Live } {
 **Modes cost more than the choice of algorithm.** In the simulation, a well-chosen fixed limit without modes
 gave more good answers than Gradient with modes in 6 of 8 settings. With modes off for both, each won four
 of the eight. With modes on for both, Gradient gave more good answers in six, but served critical requests
-worse in six. So use `.Fixed` if you know what your backend can take, and Gradient if you don't.
+worse in seven. So use `.Fixed` if you know what your backend can take, and Gradient if you don't.
 
 **Modes protect critical work.** With seven of ten workers gone, 98% of critical requests were answered in time,
 against 41% without modes. The price is fewer good answers overall.
@@ -207,12 +207,16 @@ against 41% without modes. The price is fewer good answers overall.
 recover more slowly still when the trouble lasts about 10 s: [DESIGN.md](DESIGN.md#only-after-shedding) says
 why.
 
-**Modes can cost a healthy service a lot when the work needs the processor.** The limiter takes short bursts
-for trouble, and refuses mostly Low priority. With queries on a real database, Gradient answered 6.0 points
-fewer with modes than without before any trouble, and Fixed 2.5
-([RESULTS-real-alarms.md](RESULTS-real-alarms.md)). That is after a [fix](DESIGN.md#false-alarms) that
-helped Fixed more than Gradient. In front of a backend that waits instead, the cost was 0.3 points at 96% load.
-So measure your own service, and set `modes: .None` if critical work doesn't need the protection.
+**Modes can cost a busy, healthy service a little.** The limiter can take a short burst for trouble, and
+then refuses mostly Low priority. With queries on a real database, Gradient answered 1.1 points fewer with
+modes than without before any trouble, and a limit of 20 lost nothing
+([RESULTS-real-bursts.md](RESULTS-real-bursts.md)). In 0.1.0 it was 6.0 points for Gradient.
+
+**Modes protect less against a mild overload that lasts.** That is the price of fewer false alarms. In the
+simulation, with 12 to 16% more work than the backend could do, critical requests got up to 4.6 points fewer
+good answers than with the stricter rule ([RESULTS-bursts.md](RESULTS-bursts.md)). If that is your case, set
+the `pressure` of both `enter_degraded` and `enter_shedding` to 300.
+[DESIGN.md](DESIGN.md#the-other-half-of-the-false-alarms) has the details.
 
 **`gradual_shedding: true`** lets some other work into Shedding. That gives more good answers, but costs
 critical work some when workers disappear ([RESULTS-split.md](RESULTS-split.md): "both" has it on, "only
