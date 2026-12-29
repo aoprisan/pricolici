@@ -60,6 +60,8 @@ pub linear struct Limiter {
     priv mode: Mode,
     /// How long the mode has lasted.
     priv mode_ns: u64,
+    /// Whether the mode before was Shedding.
+    priv recovering: bool,
     /// Requests refused at the limit in this window. Those that a mode or a drain test refused don't count.
     priv refused: u64,
     /// In Shedding, how much work that isn't critical may be in flight.
@@ -87,6 +89,7 @@ pub fn Limiter.new(config: Config) -> Limiter fails { ConfigError } {
         modes: config.modes.clone(),
         mode: .Normal,
         mode_ns: 0,
+        recovering: false,
         refused: 0,
         room: 0,
         in_flight: [0; 4],
@@ -157,11 +160,13 @@ priv fn close_window(mut l: Limiter) {
             may_improve: resting,
         }
         if l.mode == .Shedding { l.room = next_room(l.room, limit, signals, c) }
-        next_mode(l.mode, l.mode_ns >= dwell_of(l.mode, c), !c.gradual_shedding || l.room >= limit, signals, c)
+        let dwelt = l.mode_ns >= dwell_of(l.recovering, c)
+        next_mode(l.mode, dwelt, !c.gradual_shedding || l.room >= limit, signals, c)
     } else {
         l.mode
     }
     if mode != l.mode {
+        l.recovering = l.mode == .Shedding
         l.mode = mode
         l.mode_ns = 0
         l.room = first

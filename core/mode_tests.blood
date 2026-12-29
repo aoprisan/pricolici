@@ -255,8 +255,8 @@ priv fn any_modes(mut t: std.Tape) -> ModeConfig {
         leave_shedding: Threshold { overload: overload[1], latency: latency[1], pressure: pressure[1] },
         enter_degraded: Threshold { overload: overload[2], latency: latency[2], pressure: pressure[2] },
         enter_shedding: Threshold { overload: overload[3], latency: latency[3], pressure: pressure[3] },
-        shedding_dwell_ns: if t.bool() { t.uint_span(0, 100) } else { t.uint_span(0, LATENCY_CEILING) },
-        degraded_dwell_ns: if t.bool() { t.uint_span(0, 100) } else { t.uint_span(0, LATENCY_CEILING) },
+        min_dwell_ns: if t.bool() { t.uint_span(0, 100) } else { t.uint_span(0, LATENCY_CEILING) },
+        recovery_dwell_ns: if t.bool() { t.uint_span(0, 100) } else { t.uint_span(0, LATENCY_CEILING) },
         probe_slots: t.uint_span(1, 3),
         gradual_shedding: t.bool(),
     }
@@ -301,7 +301,7 @@ test "a steady signal on a threshold never makes the mode turn back" {
 
 /// A Fixed limiter of 40 with windows of 1 ms and a dwell of 100 ms.
 priv fn gradual(algorithm: Algorithm) -> Config {
-    let modes = ModeConfig { shedding_dwell_ns: 100 * MS, degraded_dwell_ns: 100 * MS, gradual_shedding: true }
+    let modes = ModeConfig { min_dwell_ns: 100 * MS, recovery_dwell_ns: 100 * MS, gradual_shedding: true }
     Config { modes: .Some(move modes), ..modal(algorithm) }
 }
 
@@ -309,7 +309,7 @@ priv fn modal(algorithm: Algorithm) -> Config {
     Config {
         id: 1, algorithm, initial_limit: 40, min_limit: 4, max_limit: 1000,
         window: WindowConfig { window_ns: 1, window_max_ns: 1, min_samples: 10 },
-        modes: .Some(ModeConfig { shedding_dwell_ns: 100 * MS, degraded_dwell_ns: 100 * MS }),
+        modes: .Some(ModeConfig { min_dwell_ns: 100 * MS, recovery_dwell_ns: 100 * MS }),
     }
 }
 
@@ -356,20 +356,32 @@ test "however the signal jumps, the mode improves at most once a dwell" {
     close_early(move l)
 }
 
-test "each mode waits its own time before it gets better" {
-    for (shedding, degraded) in [(100u64, 20u64), (20, 100)] {
-        let modes = ModeConfig { shedding_dwell_ns: shedding * MS, degraded_dwell_ns: degraded * MS }
+/// Feeds the limiter good windows until it leaves the mode it is in. Returns when, and how long that took.
+priv fn leave_mode(mut l: Limiter, from_ns: u64) -> (u64, u64) {
+    let mode = l.mode()
+    let now = from_ns
+    while l.mode() == mode { now = mixed(mut l, now, 20, 0) }
+    (now, now - from_ns)
+}
+
+test "Degraded lasts its own time after Shedding, and the usual time otherwise" {
+    for (usual, recovery) in [(100u64, 20u64), (20, 100)] {
+        let modes = ModeConfig { min_dwell_ns: usual * MS, recovery_dwell_ns: recovery * MS }
         let l = Limiter.new(Config { modes: .Some(move modes), ..modal(.Fixed) })?
         let entered = mixed(mut l, 0, 40, 40)
         assert l.mode() == .Shedding
-        let now = entered
-        while l.mode() == .Shedding { now = mixed(mut l, now, 20, 0) }
+        let (left, took) = leave_mode(mut l, entered)
         assert l.mode() == .Degraded
-        let left = now
-        assert left - entered >= shedding * MS && left - entered < (shedding + 3) * MS
-        while l.mode() == .Degraded { now = mixed(mut l, now, 20, 0) }
+        assert took >= usual * MS && took < (usual + 3) * MS
+        let (normal, took) = leave_mode(mut l, left)
         assert l.mode() == .Normal
-        assert now - left >= degraded * MS && now - left < (degraded + 3) * MS
+        assert took >= recovery * MS && took < (recovery + 3) * MS
+        // Now from Normal, so nothing is being recovered from.
+        let entered = mixed(mut l, normal, 40, 4)
+        assert l.mode() == .Degraded
+        let (_, took) = leave_mode(mut l, entered)
+        assert l.mode() == .Normal
+        assert took >= usual * MS && took < (usual + 3) * MS
         close_early(move l)
     }
 }
@@ -519,7 +531,7 @@ test "after anything at all, a healthy backend brings the mode back to Normal" {
         // Bounded settings, so that recovery fits in a test. Everything else is arbitrary.
         let window_ns = t.uint_span(1, MS)
         let modes = ModeConfig {
-            shedding_dwell_ns: t.uint_span(0, 100 * MS), degraded_dwell_ns: t.uint_span(0, 100 * MS),
+            min_dwell_ns: t.uint_span(0, 100 * MS), recovery_dwell_ns: t.uint_span(0, 100 * MS),
             ..any_modes(mut t)
         }
         let config = Config {
