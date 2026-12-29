@@ -1,7 +1,7 @@
 # Design
 
-Status: Phases 1 to 4 are built: permits, priorities, the snapshot, windows, the Fixed, AIMD and Gradient
-algorithms, modes, and the simulator and demo. The HTTP adapter and shared limiter are plans. Numbers marked
+Status: all six phases are built: permits, priorities, the snapshot, windows, the Fixed, AIMD and Gradient
+algorithms, modes, the simulator and demo, the shared limiter and the HTTP adapter. Numbers marked
 *provisional* are starting points that nobody has measured.
 
 ## API
@@ -444,16 +444,39 @@ Tried on 0.0.25, from a separate package:
 - `blood test` has no compile-fail test that we found, so `refusals/check.sh` compiles each bad file as
   a separate package and expects a specific error code.
 
-## Later phases
+## Sharing a limiter between tasks
 
-- **HTTP (5):** an `http.App` or `http.Exchange` handler runs synchronously on the reactor's one
-  thread, so a limiter inside it would never see two requests at once. Overlap needs
-  `BodyPlan.Worker` routes and a `WorkerPool`, so the adapter should wrap `http.WorkerHandler`. The
-  limit can't usefully exceed the number of workers. Acquiring in `check_head` would leak: `on_close`
-  isn't called if the request fails while its body is arriving.
-- **Tasks (6):** a `fork` can't capture a linear type, so the limiter goes inside
-  `Shared<Mutex<Limiter>>`. In a prototype using `defer`, failure, timeout and cancellation all
-  returned the permit. A trap skips `defer`, but it also ends the process.
+`tasks/` is a package of its own, so the core keeps no locks. A `Gate` is a handle to a
+`Shared<Mutex<Limiter>>`.
+
+- **The mutex is held only for the limiter's arithmetic,** never while work runs. The clock is read before
+  taking it, so waiting for the mutex doesn't count as latency. Times can then arrive slightly out of order,
+  which the core treats as time standing still.
+- **`Gate.run` takes work that returns a value,** and a failure is a `Result` inside it. In 0.0.25 a function
+  can't catch whatever a callback `fails` with, so a callback that could fail would need a `defer` to return the
+  permit, and couldn't tell the limiter why it failed. This way the compiler checks every exit.
+- **Timeouts and cancellations** arrive as failures of the work, so they take the same path. A trap ends the
+  whole process.
+- **`Gate` isn't declared `linear`,** because 0.0.25 won't let tasks share a linear value. It still can't be
+  dropped or cloned, since it holds one (`refusals/leaked_gate.blood`).
+
+The cost of the mutex hasn't been measured.
+
+## The HTTP adapter
+
+`http/` wraps the `http.WorkerHandler` that is already provided, with a layer of the same service.
+
+- An `http.App` or `http.Exchange` handler runs on the reactor's one thread, so a limiter there would never see
+  two requests at once. Only `BodyPlan.Worker` routes overlap.
+- Acquiring in `check_head` would leak: `on_close` isn't called if the request fails while its body arrives.
+- A request holds its permit while its handler runs. Time in the pool's queue isn't measured (decision 7), and
+  neither are sending the answer and any stream that the handler starts.
+- A shed request gets a 503 with a fixed `Retry-After` (*provisional:* 1 s). The core has no randomness and the
+  limiter can't predict when there will be room, so clients that obey it exactly will return together.
+- The pool sheds with a 503 of its own when `max_in_flight` is reached, before the limiter is asked. The
+  limiter doesn't count those.
+- `Policy` is a service, not a struct of functions, because 0.0.25 doesn't count function values as shareable
+  between workers.
 
 ## Prior art
 
@@ -527,7 +550,12 @@ Accepted as proposed at the end of Phase 0.
 7. **No queue time in `release`,** decided before Phase 3. DAGOR found it more reliable than latency, but
    many callers can't measure the backend's queue. Adding it later may change the signature.
 
+8. **The new modes stay,** although they failed two of three criteria: a cheaper trade, but a weaker one. The
+   numbers are under "Judging the change of modes".
+
 ## Open questions
 
-1. **Which modes to keep,** given the failed criteria: the new ones, the old ones, or only one of the two
-   changes. Testing them apart needs seeds and loads that haven't been used yet.
+1. **Which of the two changes to the modes costs Critical its answers?** Testing them apart needs seeds and
+   loads that haven't been used yet.
+2. **Do the results hold with real threads and sockets?** The comparison is a simulation, and the adapters are
+   tested for correctness only.

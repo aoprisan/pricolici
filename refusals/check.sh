@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
-# Compiles each file here as a separate package that depends on pricolici, and expects the error code
+# Compiles each file here as a separate package that depends on pricolici and pricolici_tasks, and expects the error code
 # on its first line. `blood test` can't express "this must not compile".
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir "$work/core" "$work/app"
-for f in core/*.blood; do
-    case $f in *_tests.blood | */package.blood) ;; *) cp "$f" "$work/core/" ;; esac
+mkdir "$work/core" "$work/tasks" "$work/app"
+for f in core/*.blood tasks/*.blood; do
+    case $f in *_tests.blood | */package.blood) ;; *) cp "$f" "$work/$f" ;; esac
 done
 pin=$(sed -n 's/^ *toolchain: \("[^"]*"\).*/\1/p' workspace.blood)
-echo "Workspace { members: [\"core\", \"app\"], toolchain: $pin }" > "$work/workspace.blood"
+echo "Workspace { members: [\"core\", \"tasks\", \"app\"], toolchain: $pin }" > "$work/workspace.blood"
 echo 'Package { name: "pricolici", caps: [] }' > "$work/core/package.blood"
-echo 'Package { name: "app", caps: [], deps: [Dep { name: "pricolici", caps: [] }] }' > "$work/app/package.blood"
+deps='Dep { name: "pricolici", caps: [] }'
+echo "Package { name: \"pricolici_tasks\", caps: [], deps: [$deps] }" > "$work/tasks/package.blood"
+deps="$deps, Dep { name: \"pricolici_tasks\", caps: [] }"
+echo "Package { name: \"app\", caps: [], deps: [$deps] }" > "$work/app/package.blood"
 
 bad=0
 for f in refusals/*.blood; do

@@ -62,7 +62,10 @@ judge old="021729e":
     trap 'rm -rf "$work"' EXIT
     mkdir "$work/src"
     git archive {{old}} core | tar x -C "$work/src"
-    cp -r demo workspace.blood package.lock "$work/src/"
+    cp -r demo "$work/src/"
+    pin=$(sed -n 's/^ *toolchain: \("[^"]*"\).*/\1/p' workspace.blood)
+    echo "Workspace { members: [\"core\", \"demo\"], toolchain: $pin }" > "$work/src/workspace.blood"
+    (cd "$work/src/core" && blood pkg lock --offline > /dev/null)
     (cd "$work/src" && blood build --release demo.main -o "$work/old")
     blood build --release demo.main -o "$work/new"
     for v in old new; do for s in slower fewer; do for load in 450 750 1200 2000; do

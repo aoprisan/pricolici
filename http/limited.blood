@@ -1,0 +1,60 @@
+/// Puts a limiter in front of the work behind [[http.BodyPlan.Worker]] routes.
+///
+/// Other routes run one at a time on the server's own thread, so a limiter would never see two of them at
+/// once. Worker routes overlap, up to the number of workers. A limit above that can never be reached.
+namespace pricolici_http
+
+/// What the server decides. Only [[Policy.priority]] has no default. Workers call these at the same time.
+pub shareable service Policy {
+    /// How important a request is. Don't trust what a client could simply claim, such as a header.
+    fn priority(meta: http.RequestMeta, req: http.Request) -> pricolici.Priority
+    /// What a finished request teaches the limiter.
+    fn judge(outcome: http.Outcome) -> pricolici.Outcome { usual_judge(outcome) }
+    /// Seconds for `Retry-After`, or `None` to leave it out. The limiter can't predict when it has room.
+    fn retry_after_secs() -> Option<u64> { .Some(1) }
+}
+
+/// The default [[Policy.judge]].
+///
+/// - 429, 503 and 504 say that something behind this server has too much work: `Overload`.
+/// - Other errors, and requests that end without an answer, are `Ignored`. They often end early, so their
+///   latency would make the service look faster than it is.
+/// - A stream is `Ignored` too: it has only just begun.
+pub fn usual_judge(outcome: http.Outcome) -> pricolici.Outcome {
+    match outcome {
+        .Reply(r) => {
+            if r.status == 429 || r.status == 503 || r.status == 504 { .Overload }
+            else if r.status >= 400 { .Ignored }
+            else { .Success }
+        }
+        _ => .Ignored
+    }
+}
+
+/// The answer to a request that was shed: 503 with `Retry-After`. It doesn't say why: that is for
+/// [[pricolici.Snapshot]], not for clients.
+pub fn refusal(retry_after_secs: Option<u64>) -> http.Response {
+    let response = http.Response.text(503, "Service Unavailable")
+    match retry_after_secs {
+        .Some(s) => http.Response.with_header(move response, "Retry-After", "$s")
+        .None => move response
+    }
+}
+
+/// Runs the [[http.WorkerHandler]] that is already provided, if the limiter admits the request.
+///
+/// The permit covers the handler, until it returns. It doesn't cover a stream that the handler starts, the
+/// time in the pool's queue, or sending the answer. Close `gate` after the pool has stopped.
+pub layer Limited(gate: pricolici_tasks.Gate): http.WorkerHandler needs {
+    http.WorkerHandler, Policy, std.sys.Clock
+} {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        let result = gate.run(Policy.priority(meta, req), { o => Policy.judge(o) }) {
+            http.WorkerHandler.handle(meta, mut req, body)
+        }
+        match move result {
+            .Ok(outcome) => move outcome
+            .Err(_) => .Reply(refusal(Policy.retry_after_secs()))
+        }
+    }
+}

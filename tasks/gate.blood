@@ -1,0 +1,70 @@
+/// One limiter for many concurrent tasks, behind a mutex.
+///
+/// The mutex is held only for the limiter's own arithmetic, never while work runs.
+namespace pricolici_tasks
+
+/// A handle to a shared limiter. Tasks in a `scope` can borrow it. [[Gate.share]] makes another for a layer
+/// or anything else that keeps one. Each must be closed with [[Gate.close]]: dropping one doesn't compile.
+pub struct Gate { priv inner: std.sync.Shared<std.sync.Mutex<pricolici.Limiter>> }
+
+pub fn Gate.new(config: pricolici.Config) -> Gate fails { pricolici.ConfigError } {
+    let limiter = pricolici.Limiter.new(config)?
+    Gate { inner: std.sync.Shared.new_mutex(move limiter) }
+}
+
+/// Another handle to the same limiter.
+pub fn Gate.share(g: Gate) -> Gate { Gate { inner: g.inner.share() } }
+
+/// Gives up this handle. The last one ends the limiter and returns how many permits were still out.
+pub fn Gate.close(move g: Gate) -> Option<u64> {
+    let Gate { inner } = move g
+    let left = Option.None<u64>
+    std.sync.Shared.release_mutex_with(move inner) { move l => left = .Some(pricolici.Limiter.close(move l)) }
+    left
+}
+
+/// Asks to start one piece of work. Never waits for a slot.
+///
+/// Prefer [[Gate.run]], which gives the permit back by itself.
+pub fn Gate.acquire(g: Gate, priority: pricolici.Priority) -> pricolici.Admit needs { std.sys.Clock } {
+    let now_ns = std.sys.Clock.now()
+    std.sync.Shared.with_mutex(g.inner) { mut l => l.acquire(now_ns, priority) }
+}
+
+/// Returns a permit from [[Gate.acquire]].
+pub fn Gate.release(
+    g: Gate, move permit: pricolici.Permit, outcome: pricolici.Outcome,
+) -> pricolici.Released needs { std.sys.Clock } {
+    // Read the clock first, so that waiting for the mutex doesn't count as latency.
+    let now_ns = std.sys.Clock.now()
+    std.sync.Shared.with_mutex(g.inner) { mut l => l.release(move permit, now_ns, outcome) }
+}
+
+/// The form the limiter has now. In Degraded, callers may want to serve cheaper responses.
+pub fn Gate.mode(g: Gate) -> pricolici.Mode { std.sync.Shared.with_mutex(g.inner) { mut l => l.mode() } }
+
+pub fn Gate.snapshot(g: Gate) -> pricolici.Snapshot {
+    std.sync.Shared.with_mutex(g.inner) { mut l => l.snapshot() }
+}
+
+/// Runs `work` if the limiter admits it, or returns why not.
+///
+/// `work` returns a value: for work that can fail, use a `Result`, as in `{ try fetch() }`. So timeouts and
+/// cancellations are values too, and nothing can skip giving the permit back: the compiler checks it. (A trap
+/// ends the whole process.) `judge` says what the value teaches the limiter.
+pub fn Gate.run<R>(
+    g: Gate, priority: pricolici.Priority, judge: R -> pricolici.Outcome, work: () -> R,
+) -> Result<R, pricolici.ShedReason> needs { std.sys.Clock } {
+    match move Gate.acquire(g, priority) {
+        .Shed(reason) => .Err(reason)
+        .Granted(permit) => {
+            let result = work()
+            match move Gate.release(g, move permit, judge(result)) {
+                .Done => {}
+                // Can't happen: the permit came from this gate.
+                .Foreign(stray) => pricolici.Permit.abandon(move stray)
+            }
+            .Ok(move result)
+        }
+    }
+}

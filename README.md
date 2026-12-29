@@ -20,8 +20,8 @@ function that consumes it (`close(move x)`, `send(move x)`), or return it
 So does returning early while holding one, releasing one twice, or making one up. `just refusals`
 [checks each case](refusals).
 
-**Pre-alpha: Phase 4 of 6.** Blood is pre-alpha too. All evidence here comes from simulation, not
-production traffic.
+**Pre-alpha, but all six phases are built.** Blood is pre-alpha too. All evidence here comes from simulation,
+not production traffic.
 
 ## The demo
 
@@ -106,6 +106,52 @@ let still_out = pricolici.Limiter.close(move limiter)
   was shed, by reason and priority.
 - Give each limiter its own `id`. Two that share one can't tell their permits apart.
 - The core never reads a clock: you pass the time in.
+
+## Many tasks, one limiter
+
+The `pricolici_tasks` package puts the limiter behind a mutex. `Gate.run` gives the permit back however the
+work ends, timeouts and cancellations included:
+
+```blood
+let gate = pricolici_tasks.Gate.new(config)?
+
+// `fetch` can fail, so the work's value is a `Result`.
+let answer = gate.run(.Normal, { r: Result<Page, Down> => if r.is_ok() { .Success } else { .Overload } }) {
+    try fetch()
+}
+match answer {
+    .Ok(result) => {} // it ran
+    .Err(reason) => {} // it was shed, and `fetch` never ran
+}
+
+let still_out = pricolici_tasks.Gate.close(move gate)
+```
+
+## HTTP
+
+The `pricolici_http` package wraps the `http.WorkerHandler` you already have. Shed requests get a 503 with
+`Retry-After`. You say how important a request is:
+
+```blood
+layer ByPath: pricolici_http.Policy {
+    fn priority(_meta: http.RequestMeta, req: http.Request) -> pricolici.Priority {
+        if req.path() == b"/checkout" { .Critical } else { .Normal }
+    }
+}
+
+// In `main`, around both `pool.run()` and the server:
+provide { MyHandler, ByPath, std.sys.Clock.Live } {
+    provide { pricolici_http.Limited(gate), http.WorkerLane.FromPool(pool) } {
+        // ...
+    }
+}
+```
+
+- Only routes with `http.BodyPlan.Worker` are limited. Others run one at a time on the server's own thread.
+- There are never more requests in flight than the pool has workers, so set `max_limit` no higher. The
+  limiter doesn't see time spent in the pool's own queue.
+- 429, 503 and 504 count as overload, and other errors teach nothing. `Policy.judge` changes that.
+- The permit is back when the handler returns, even if it started a stream.
 
 ## Develop
 

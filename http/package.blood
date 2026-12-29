@@ -1,0 +1,11 @@
+/// Limits an HTTP server's worker routes, and answers 503 with Retry-After to what it sheds.
+Package {
+    name: "pricolici_http"
+    version: "0.1.0"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "pricolici", caps: [] }
+        Dep { name: "pricolici_tasks", caps: [] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

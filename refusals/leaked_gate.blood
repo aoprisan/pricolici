@@ -1,0 +1,9 @@
+// expect: linear_not_consumed
+// A handle to a shared limiter must be closed.
+namespace app
+
+pub fn forget(config: pricolici.Config) fails { pricolici.ConfigError } {
+    let gate = pricolici_tasks.Gate.new(config)?
+    let other = gate.share()
+    let _ = pricolici_tasks.Gate.close(move gate)
+}
