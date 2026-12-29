@@ -1,0 +1,6 @@
+/// See `demo.run` for the arguments.
+namespace demo_cli
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } { demo.run(std.os.args()) }
+}

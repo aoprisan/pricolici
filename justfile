@@ -44,7 +44,7 @@ examples:
 
 # Fixed and Gradient over time, on one seed.
 demo seed="1":
-    @blood run --release demo.main -- {{seed}}
+    @blood run --release demo_cli.main -- {{seed}}
 
 # Compares every limiter over 20 seeds in 8 settings, and rewrites RESULTS.md.
 results:
@@ -52,7 +52,7 @@ results:
     set -euo pipefail
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT
-    blood build --release demo.main -o "$work/demo"
+    blood build --release demo_cli.main -o "$work/demo"
     parallel=$(nproc)
     for s in slower fewer; do for load in 300 600 900 1500; do echo "$s $load"; done; done \
         | xargs -P "$parallel" -L 1 bash -c '"$0/demo" results "$1" "$2" > "$0/$1-$2"' "$work"
@@ -82,11 +82,11 @@ demo-with dir name:
     #!/usr/bin/env bash
     set -euo pipefail
     src="{{dir}}/src-{{name}}"
-    cp -r demo "$src/"
+    cp -r demo demo-cli "$src/"
     pin=$(sed -n 's/^ *toolchain: \("[^"]*"\).*/\1/p' workspace.blood)
-    echo "Workspace { members: [\"core\", \"demo\"], toolchain: $pin }" > "$src/workspace.blood"
+    echo "Workspace { members: [\"core\", \"demo\", \"demo-cli\"], toolchain: $pin }" > "$src/workspace.blood"
     cd "$src/core" && blood pkg lock --offline > /dev/null
-    cd .. && blood build --release demo.main -o "{{dir}}/{{name}}"
+    cd .. && blood build --release demo_cli.main -o "{{dir}}/{{name}}"
 
 # The core of a commit, built as DIR/NAME.
 [private]
@@ -281,7 +281,7 @@ real-at dir name commit:
     src="{{dir}}/src-{{name}}"
     mkdir "$src" "{{dir}}/{{name}}"
     git archive {{commit}} core tasks http | tar x -C "$src"
-    cp -r demo real workspace.blood package.lock "$src/"
+    cp -r demo demo-cli real workspace.blood package.lock "$src/"
     cd "$src" && blood build --release real.main -o "{{dir}}/{{name}}/real"
 
 # Repeats the experiment with a real HTTP server, sockets and threads, and rewrites RESULTS-real.md and the
