@@ -507,16 +507,16 @@ if all three held:
 [RESULTS-healthy.md](RESULTS-healthy.md).
 
 1. **Met at 800, not met at 950 requests/s.** There the gap shrank from 10.0 points to 2.9. A log of 8 healthy
-   runs at 950 shows the same cause as before, only rarer: so near capacity, a natural queue can last three
+   runs at 950 shows the same cause as before, latency and no overloads: near capacity, a natural queue can last three
    windows.
 2. **Met.** Gradient wins five settings and loses none, by up to 4.6 points. Fixed 20 ties all eight.
 3. **Met for Fixed 20 (-0.5 at worst), not met for Gradient (-5.1).** The loss is at 1300 requests/s, mostly in
    the parts where the backend is healthy but gets 130% of what it can do: Critical falls there from 96.2% to
    90.1%. Before, single slow windows happened to keep Degraded on. Without modes it is 84.8%.
 
-So latency alone doesn't tell a busy service from an overloaded one. It stays in, since a service with
-nothing wrong is the more common case, but `latency_windows: 1` brings back the old behaviour. What was refused
-might tell them apart, since it is a much larger share at 130% load, but that is an idea, not a finding.
+So latency alone doesn't tell a busy service from an overloaded one. It stays in, on the assumption that a
+service with nothing wrong is the more common case, but `latency_windows: 1` brings back the old behaviour. What was refused
+might tell them apart, since it should be a larger share at 130% load, but nobody has measured that.
 
 Not simulated: retries, callers that use Degraded to send cheaper requests, and several limiters in front of
 one backend.
