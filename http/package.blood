@@ -5,7 +5,7 @@ Package {
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
     deps: [
         Dep { name: "pricolici", caps: [] }
-        Dep { name: "pricolici_tasks", caps: [] }
+        Dep { name: "pricolici_tasks", caps: [.Clock] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
 }

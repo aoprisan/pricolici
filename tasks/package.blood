@@ -2,7 +2,7 @@
 Package {
     name: "pricolici_tasks"
     version: "0.1.0"
-    caps: []
-    test_caps: [.Clock, .Scheduler]
+    caps: [.Clock]
+    test_caps: [.Scheduler]
     deps: [Dep { name: "pricolici", caps: [] }]
 }

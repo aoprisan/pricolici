@@ -5,7 +5,7 @@ export PATH := env("HOME") / ".blood/bin:" + env("PATH")
 default: all
 
 # Everything that decides whether a change is done.
-all: check test lint refusals real-check
+all: check test lint refusals real-check examples
 
 check:
     blood check --all-errors
@@ -33,6 +33,10 @@ purity:
 # Leaked, forged and reused permits must not compile.
 refusals:
     @refusals/check.sh
+
+# Installs the packages from Git, as a user would, and runs the examples. Needs Git and curl.
+examples:
+    @examples/check.sh
 
 # Fixed and Gradient over time, on one seed.
 demo seed="1":

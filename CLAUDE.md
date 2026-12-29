@@ -36,12 +36,17 @@ An adaptive concurrency limiter library for Blood. Read DESIGN.md before changin
   real-after` take 5 minutes each on an idle machine and give other numbers each time, so don't run them
   again to get better ones. If you do rerun one, commit what it says. `just real-check` checks their results
   against the counts kept in `real/`.
+- `examples/` has a program for each package. `just examples` installs them from a Git copy with the
+  manifests in README.md, and catches what a workspace lets through, such as a missing capability. For a
+  release, change the version in every `package.blood`, those manifests and CHANGELOG.md. Only the owner
+  tags.
 
 ## Done means
 
 `blood check --all-errors && blood test && blood lint`, with the real summary lines shown. `just`
 runs all three, plus the purity search and the compile-fail cases in `refusals/`
-and `real-check`.
+and `real-check`, and installs
+and runs the examples.
 
 ## Phases: stop after each for review
 
