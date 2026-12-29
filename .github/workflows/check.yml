@@ -1,0 +1,46 @@
+# Runs `just`, which is everything that decides whether a change is done.
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  just:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      # Clang 18 and curl are already in the image.
+      - name: Install just
+        run: sudo apt-get update -q && sudo apt-get install -qy just
+
+      # The version comes from the pin in workspace.blood. When it changes, so must the two hashes: Blood's
+      # installer alone would only compare a download with checksums from the same place.
+      - name: Install Blood
+        env:
+          INSTALLER_SHA256: 274a4dcb8b763c0f565110f77aa764f26b1d46dd071cbed569ecf195ede8adb3
+          ARCHIVE_SHA256: 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84
+        run: |
+          version=$(sed -n 's/^ *toolchain: "\(.*\)"$/\1/p' workspace.blood)
+          archive=blood-$version-linux-x86_64.tar.gz
+          cd "$(mktemp -d)"
+          get() { curl -fsSL --proto '=https' --retry 5 -o "$1" "$2"; }
+          get install.sh "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh"
+          get "$archive" "https://github.com/anomalyco/blood/releases/download/v$version/$archive"
+          echo "$INSTALLER_SHA256  install.sh" | sha256sum -c
+          echo "$ARCHIVE_SHA256  $archive" | tee SHA256SUMS.txt | sha256sum -c
+          sh install.sh --version "$version" --archive "$archive" --checksums SHA256SUMS.txt
+
+      - run: just

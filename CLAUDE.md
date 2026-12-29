@@ -40,6 +40,8 @@ An adaptive concurrency limiter library for Blood. Read DESIGN.md before changin
   manifests in README.md, and catches what a workspace lets through, such as a missing capability. For a
   release, change the version in every `package.blood`, those manifests and CHANGELOG.md. Only the owner
   tags.
+- `.github/workflows/check.yml` runs `just` on `main` and on pull requests. When the pin changes, change the two
+  hashes there too.
 
 ## Done means
 

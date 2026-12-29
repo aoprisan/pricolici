@@ -5,7 +5,11 @@ export PATH := env("HOME") / ".blood/bin:" + env("PATH")
 default: all
 
 # Everything that decides whether a change is done.
-all: check test lint refusals real-check examples
+all: fetch check test lint refusals real-check examples
+
+# A fresh clone doesn't have the packages in package.lock yet.
+fetch:
+    @blood pkg fetch
 
 check:
     blood check --all-errors
