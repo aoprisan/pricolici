@@ -112,8 +112,14 @@ pub struct ModeConfig {
     pub leave_degraded: Threshold = Threshold { overload: 10, latency: 1500, pressure: 10 },
     pub enter_shedding: Threshold = Threshold { overload: 300, latency: 4000, pressure: 300 },
     pub leave_shedding: Threshold = Threshold { overload: 100, latency: 2500, pressure: 100 },
-    /// A mode lasts at least this long before it gets better. At most one hour.
-    pub min_dwell_ns: u64 = 5_000_000_000,
+    /// Shedding lasts at least this long before it gets better. At most one hour.
+    ///
+    /// While the backend is in trouble, each time Shedding ends lets in work that critical requests then wait
+    /// behind. So a shorter time recovers sooner, but protects them less.
+    pub shedding_dwell_ns: u64 = 5_000_000_000,
+    /// Degraded lasts at least this long before it gets better. At most one hour. It protects little during
+    /// trouble, so it can be shorter.
+    pub degraded_dwell_ns: u64 = 2_000_000_000,
     /// How much work that isn't critical may be in flight in Shedding, or the least when
     /// `gradual_shedding` is on. At least 1, since it may be the only way to notice that the backend is
     /// healthy again.
@@ -206,7 +212,8 @@ priv fn modes_ok(m: ModeConfig) -> bool {
         && m.enter_shedding.overload <= 1000
         && m.enter_shedding.pressure <= 1000
         && m.enter_shedding.latency <= 1_000_000
-        && m.min_dwell_ns <= LATENCY_CEILING
+        && m.shedding_dwell_ns <= LATENCY_CEILING
+        && m.degraded_dwell_ns <= LATENCY_CEILING
         && within(m.probe_slots, 1, LIMIT_CEILING)
 }
 

@@ -62,8 +62,17 @@ priv fn first_room(limit: u64, c: ModeConfig) -> u64 {
     if c.gradual_shedding { std.num.max(limit / 2, c.probe_slots) } else { c.probe_slots }
 }
 
+/// How long a mode lasts before it may get better.
+priv fn dwell_of(mode: Mode, c: ModeConfig) -> u64 {
+    match mode {
+        .Normal => 0
+        .Degraded => c.degraded_dwell_ns
+        .Shedding => c.shedding_dwell_ns
+    }
+}
+
 /// The mode after a window. `open` says whether Shedding may end: gradual Shedding first gives back all of the
-/// limit. `dwelt` says whether the current mode has lasted `min_dwell_ns`.
+/// limit. `dwelt` says whether the current mode has lasted as long as [[dwell_of]] asks.
 ///
 /// Getting worse is immediate. Getting better takes one step at a time, and waits.
 priv fn next_mode(mode: Mode, dwelt: bool, open: bool, s: Signals, c: ModeConfig) -> Mode {

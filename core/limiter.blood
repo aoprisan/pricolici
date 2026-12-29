@@ -157,7 +157,7 @@ priv fn close_window(mut l: Limiter) {
             may_improve: resting,
         }
         if l.mode == .Shedding { l.room = next_room(l.room, limit, signals, c) }
-        next_mode(l.mode, l.mode_ns >= c.min_dwell_ns, !c.gradual_shedding || l.room >= limit, signals, c)
+        next_mode(l.mode, l.mode_ns >= dwell_of(l.mode, c), !c.gradual_shedding || l.room >= limit, signals, c)
     } else {
         l.mode
     }
