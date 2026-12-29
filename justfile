@@ -191,3 +191,29 @@ pressure:
         printf '## Against no fix\n\n' && cat "$work/tables-before"
         printf '## Against the first fix\n\n' && cat "$work/tables-lasting"
     } > RESULTS-pressure.md
+
+# Repeats the experiment with a real HTTP server, sockets and threads, and rewrites RESULTS-real.md and the
+# counts in real/runs.txt. Takes 5 minutes; leave the machine alone meanwhile. The numbers differ each time.
+real:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    blood build --release real.main -o "$work/real"
+    export part=10000 load=900
+    # One seed at a time, and all eight settings at once, so that any noise from outside hits them alike.
+    for seed in $(seq 911 920); do
+        for s in slower fewer; do for entry in 0 1 2 3; do echo "$entry $s $seed"; done; done \
+            | xargs -P 8 -L 1 real/one.sh "$work"
+    done
+    cat "$work"/counts-* > "$work/all"
+    "$work/real" report < "$work/all" > "$work/tables"
+    cat real/head.md "$work/tables" > RESULTS-real.md
+    cp "$work/all" real/runs.txt
+
+# Checks that RESULTS-real.md still follows from the counts that were kept.
+real-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cat real/head.md <(blood run --release real.main -- report < real/runs.txt) | cmp - RESULTS-real.md
+    echo "ok: RESULTS-real.md follows from real/runs.txt"

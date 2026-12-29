@@ -564,6 +564,44 @@ What it doesn't do:
 Not simulated: retries, callers that use Degraded to send cheaper requests, and several limiters in front of
 one backend.
 
+## A real server
+
+The comparison above is a simulation. The package `real/` repeats a small part of it with a real HTTP server
+behind the HTTP adapter, real sockets, threads and clocks. This plan was committed before the runs that
+judge it.
+
+- **Server:** the `http` package with 160 handlers behind the adapter, on this repo's test machine (4 cores).
+  Limits go no higher than 100, in the simulator's runs here too, so handlers are always free to refuse.
+- **Backend:** threads that take work from a queue of 200 and sleep for as long as it takes. The simulator's
+  rules hold: callers wait 100 ms, get 504 and leave their work behind, and a full queue gives 503.
+- **Callers:** another process, which sends each request when it is due, however slow the server is. An answer
+  is good if it is 200 and arrives within 100 ms of when the request was due.
+- **Load:** 900 requests/s for 10 s healthy, 10 s in trouble (service time triples, or seven of ten workers
+  disappear) and 10 s healthy again. That is shorter than the simulator's 40 s, and twice `min_dwell_ns`.
+- **Limiters:** Fixed at 20 and Gradient, each with and without modes, on ten seeds that haven't been run: 911
+  to 920. All eight settings of a seed run at the same time.
+- **Beside it:** the simulator, with exactly the same arrivals, work and settings.
+
+Timings vary between runs, so these claims are only about large effects:
+
+1. **Modes protect Critical during trouble.** Critical gets at least 10 points more good answers with modes
+   than without, and more on at least 9 of 10 seeds (chance does that about 2% of the time, two-sided).
+   Checked four times: both algorithms, both kinds of trouble.
+2. **Modes cost good answers overall,** with Fixed at 20: fewer over the whole run on at least 9 of 10 seeds.
+3. **Modes cost a healthy service little:** at most 1.0 points before the trouble, with Gradient.
+4. **The simulator is close:** in each part of each setting, the share of good answers is within 5 points of
+   the server's, and that of Critical during the trouble within 10.
+
+The runs don't count if more than 1 request in 1000 is sent over 5 ms late or gets no answer.
+
+Practice runs on seeds 901 and 902 came first, to see whether the machine keeps up, and the limits above were
+chosen after them. They matched claims 1 to 3. For claim 4, they showed that Gradient with modes can end up in
+one of two places when workers disappear: the same traffic gave Critical 74% in one run and 97% in three
+others, where the simulator said 77%. So that part of claim 4 may well fail.
+
+What this can't show: work that needs CPU, a network with delays or losses, or more than one server. Backend
+workers sleep, and callers and server share one machine.
+
 ## What the compiler does and doesn't enforce
 
 Tried on 0.0.25, from a separate package:

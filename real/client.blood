@@ -1,0 +1,132 @@
+/// The callers: a fixed plan of requests, each sent when it is due however slow the server is.
+namespace real
+
+/// Enough connections that a request is never held back, since each of them carries one at a time.
+pub const CALLERS: u64 = 160
+
+/// What happened to the requests that were due in one part of a run.
+@derive(Eq, Show)
+pub struct Seen {
+    /// By priority, most important first.
+    pub offered: [u64; 4],
+    /// Answered with 200 within [[demo.DEADLINE_NS]] of when the request was due.
+    pub good: [u64; 4],
+    /// Answered with 503.
+    pub refused: [u64; 4],
+}
+
+pub fn Seen.new() -> Seen { Seen { offered: [0; 4], good: [0; 4], refused: [0; 4] } }
+
+/// A whole run, and whether the callers themselves kept up.
+@derive(Eq, Show)
+pub struct Run {
+    pub parts: Vec<Seen>,
+    /// Requests sent more than 5 ms after they were due.
+    pub behind: u64,
+    /// Requests that got no answer at all.
+    pub broken: u64,
+}
+
+@derive(Copy)
+priv struct Reply { status: u64, at_ns: u64 }
+
+/// The status of a complete reply, or `None` if more has to come.
+priv fn status_of(text: [u8]) -> Option<u64> {
+    let head: Option<u64> = .None
+    for i in 3..text.len() {
+        if text[i] == 10 && text[i - 1] == 13 && text[i - 2] == 10 && text[i - 3] == 13 {
+            head = .Some(i + 1)
+            break
+        }
+    }
+    let body_at = head ?? { return .None }
+    let length = length_of(text[0..body_at]) ?? { return .None }
+    if text.len() < body_at + length || body_at < 13 { return .None }
+    let at: u64 = 9
+    let status: Option<u64> = try std.bytes.parse_u64(text[0..12], 10, mut at)
+    status
+}
+
+/// `Content-Length`, which every answer of this server has.
+priv fn length_of(head: [u8]) -> Option<u64> {
+    let text = std.text.from_utf8_lossy(head)
+    for line in text.lines() {
+        let low = line.lower()
+        if low.starts_with("content-length:") {
+            let n: Option<u64> = try std.num.parse_u64(low[15..].trim())
+            return n
+        }
+    }
+    .None
+}
+
+priv fn exchange(c: std.os.Fd, path: str) -> Reply needs { std.sys.Net, std.sys.Clock } fails {
+    std.sys.IoError
+} {
+    std.sys.Net.send(c, "GET $path HTTP/1.1\r\nHost: localhost\r\n\r\n")?
+    let text = std.bytes.Bytes.new()
+    loop {
+        let n = std.sys.Net.recv_upto(c, mut text, 4096)?
+        let at_ns = std.sys.Clock.now()
+        if status_of(text.view_of()) is .Some(status) { return Reply { status, at_ns } }
+        if n == 0 { return Reply { status: 0, at_ns } }
+    }
+}
+
+/// Sends one request on a connection of its own.
+pub fn call(port: u16, path: str) -> u64 needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let c = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer std.sys.Net.close_quiet(move c)
+    exchange(c, path)?.status
+}
+
+/// Sends requests from the plan until there are none left.
+priv fn caller(
+    port: u16, traffic: [demo.Arrival], part_ns: u64, begin_ns: u64, next: std.sync.Atomic<u64>,
+    run: std.sync.Mutex<Run>,
+) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let c = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer std.sys.Net.close_quiet(move c)
+    loop {
+        let i = next.fetch_add(1, .SeqCst)
+        if i >= traffic.len() { return }
+        let a = traffic[i]
+        let due_ns = begin_ns + a.at_ns
+        let early = std.u64.saturating_sub(due_ns, std.sys.Clock.now())
+        if early > 0 { std.sys.Clock.sleep(std.time.nanos(early)) }
+        let sent_ns = std.sys.Clock.now()
+        let reply = exchange(c, "/work?${a.priority.rank()}.${a.work}")?
+        let rank = a.priority.rank()
+        run.with { mut r =>
+            if sent_ns > due_ns + 5 * demo.MS { r.behind += 1 }
+            let part = a.at_ns / part_ns
+            r.parts[part].offered[rank] += 1
+            if reply.status == 200 && reply.at_ns <= due_ns + demo.DEADLINE_NS { r.parts[part].good[rank] += 1 }
+            if reply.status == 503 { r.parts[part].refused[rank] += 1 }
+        }
+    }
+}
+
+/// Sends all the traffic to the server at `port`, in three parts of `part_ns`, over `callers` connections.
+pub fn drive(port: u16, traffic: [demo.Arrival], part_ns: u64, callers: u64) -> Run needs {
+    std.tasks.Tasks, std.sys.Net, std.sys.Clock
+} fails { std.sys.IoError } {
+    let seen: Vec<Seen> = [Seen.new(), Seen.new(), Seen.new()]
+    let run = std.sync.Mutex.new(Run { parts: seen, behind: 0, broken: 0 })
+    let next: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+    let started = try call(port, "/start")
+    let begin_ns = std.sys.Clock.now() + LEAD_NS
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<bool, std.tasks.NoError>>()
+        for _ in 0..callers {
+            tasks.push_linear(fork { (try caller(port, traffic, part_ns, begin_ns, next, run)) is .Ok(_) })
+        }
+        for t in move tasks { let _ = std.tasks.Task.join_ok(move t) }
+    }
+    let r = std.sync.Mutex.into_inner(move run)
+    if started is .Err(e) { fail e }
+    let answered: u64 = 0
+    for p in r.parts { answered += demo.sum(p.offered) }
+    r.broken = traffic.len() - answered
+    r
+}

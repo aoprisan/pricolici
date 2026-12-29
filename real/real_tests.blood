@@ -1,0 +1,96 @@
+namespace real
+
+test "a reply counts only once it is complete" {
+    let whole = b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\n\r\nfull"
+    assert status_of(whole) == .Some(503)
+    for n in 0..whole.len() { assert status_of(whole[0..n]) is .None }
+    assert status_of(b"HTTP/1.1 200 OK\r\n\r\n") is .None
+}
+
+test "a query gives the priority and the work, or nothing" {
+    assert wanted(b"0.123") is .Some((priority, work)) && priority == .Critical && work == 123
+    assert wanted(b"3.0") is .Some((priority, _)) && priority == .Low
+    for bad in ["", "0", "0.", "4.1", "0,1", "0.1x", "x.1", "0.99999999999999999999"] {
+        assert wanted(std.bytes.of_str(bad)) is .None
+    }
+}
+
+/// Runs a server and its callers in this process, for three parts of `part_ms`.
+priv fn play(e: demo.Entry, part_ms: u64, load: u64) -> Option<Run> needs {
+    std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock
+} {
+    let part_ns = part_ms * demo.MS
+    let traffic = traffic_of(load, 1, part_ns)
+    let ready: std.sync.Channel<u16> = std.sync.Channel.new(1)
+    let run = scope {
+        let server = fork { (try serve(config_of(e), parts_of(.Fewer, part_ns), ready)) is .Ok(_) }
+        let port: u16 = match (ready.recv_timeout(10_000 * demo.MS)) { .Ok(p) => p, .Err(_) => 0 }
+        let run: Option<Run> = try drive(port, traffic, part_ns, 40)
+        let _ = try call(port, "/stop")
+        if std.tasks.Task.join_ok(move server) { run } else { .None }
+    }
+    std.sync.Channel.release(move ready)
+    run
+}
+
+test "the whole experiment runs, answers everything and gets every permit back" {
+    provide { std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        if http.WorkerPool.max_workers() < 160 { return }
+        let run = play(demo.Entry { modes: false, ..demo.FIXED }, 400, 300) ?? { assert false; return }
+        assert run.broken == 0
+        // Far below what ten workers can do. A busy machine may still be slow, so this asks for little.
+        let first = run.parts[0]
+        assert demo.sum(first.good) * 2 > demo.sum(first.offered)
+    }
+}
+
+/// Lines for every run. `real_good` says how many of 100 requests of each priority are good.
+priv fn sample(real_good: (u64, u64, u64, u64) -> u64, amiss: u64) -> str {
+    let out = ""
+    for s in 0..2 {
+        let setting = if s == 0 { "slower" } else { "fewer" }
+        for e in 0..4 {
+            for seed in FIRST_SEED..FIRST_SEED + RUNS {
+                for part in 0..3 {
+                    for rank in 0..4 {
+                        out.push("sim $setting $e $seed $part $rank 100 50 0\n")
+                        out.push("real $setting $e $seed $part $rank 100 ${real_good(e, seed, part, rank)} 0\n")
+                    }
+                }
+                out.push("check $setting $e $seed $amiss 0 1000 0 0\n")
+            }
+        }
+    }
+    out
+}
+
+test "the report finds each claim that holds and each that doesn't" {
+    // With modes: Critical gets 60 and the others 44, so 48 of 100 in all.
+    let good = sample({ e, _, part, rank =>
+        if part == 1 && e % 2 == 0 { if rank == 0 { 60 } else { 44 } } else { 50 }
+    }, 1)
+    let text = report(good) ?? ""
+    assert text.contains("late or never answered: 80 of 80000. The runs count.")
+    assert text.contains("| Slower, Fixed 20 | 10.0 points more, on 10 of 10 seeds | holds |")
+    assert text.contains("| Fewer, Fixed 20 | 0.7 points fewer, on 10 of 10 seeds | holds |")
+    assert text.contains("Gradient | 0.0 points fewer | holds |")
+    assert text.contains("24 numbers | at most 2.0 points apart | holds |")
+    assert text.contains("8 numbers | at most 10.0 points apart | holds |")
+
+    let bad = sample({ e, seed, part, rank =>
+        // Two seeds in ten go the other way, and Gradient with modes does badly before the trouble.
+        if part == 1 && e % 2 == 0 && rank == 0 { if seed < FIRST_SEED + 2 { 40 } else { 90 } }
+        else if part == 0 && e == 2 { 44 }
+        else { 50 }
+    }, 2)
+    let text = report(bad) ?? ""
+    assert text.contains("**Too many: these runs don't count.**")
+    assert text.contains("| Fewer, Gradient | 30.0 points more, on 8 of 10 seeds | **doesn't hold** |")
+    assert text.contains("Gradient | 6.0 points fewer | **doesn't hold** |")
+    assert text.contains("24 numbers | at most 7.5 points apart | **doesn't hold** |")
+    assert text.contains("8 numbers | at most 30.0 points apart | **doesn't hold** |")
+
+    assert report("") is .None
+    assert report("$good$good") is .None
+    assert report(good.replace("check fewer 3 ${FIRST_SEED} 1 0 1000 0 0\n", "")) is .None
+}
