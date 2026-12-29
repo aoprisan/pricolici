@@ -1,0 +1,137 @@
+/// A backend that needs the processor: every request runs a query on a real SQLite database, on its own
+/// handler's thread.
+///
+/// Nothing here decides how much can be done at once. The queries, the limiter's refusals and the HTTP server
+/// all share the machine's cores, so letting in more work makes everything slower.
+namespace real
+
+/// How many rows the database has.
+pub const ROWS: u64 = 500_000
+/// How many rows the average query reads while all is well: about 3 ms on one core.
+pub const MEAN_ROWS: u64 = 12_000
+
+priv const SCHEMA: str =
+    "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer INTEGER, cents INTEGER, note TEXT)"
+priv const INSERT: str = "INSERT INTO orders VALUES (?, ?, ?, ?)"
+priv const QUERY: str = "SELECT count(*), sum(cents), max(length(note)) FROM orders WHERE id BETWEEN ? AND ?"
+
+/// What goes wrong in the second part of a run.
+@derive(Copy, Eq, Show)
+pub enum Trouble {
+    /// Queries read three times as many rows, as when an index is lost.
+    Queries,
+    /// The server loses two of its three cores. The script that runs it does that.
+    Cores,
+}
+
+pub fn Trouble.parse(s: str) -> Option<Trouble> {
+    if s == "queries" { .Some(.Queries) } else if s == "cores" { .Some(.Cores) } else { .None }
+}
+
+/// The limiter that a name such as `fixed-20-modes` or `gradient-20-plain` stands for.
+pub fn entry_named(s: str) -> Option<demo.Entry> {
+    let word: Vec<str> = []
+    for w in s.split("-") { word.push(w.clone()) }
+    if word.len() != 3 { return .None }
+    let method: demo.Method = if word[0] == "fixed" { .Fixed } else if word[0] == "gradient" { .Gradient }
+        else { return .None }
+    let limit: Option<u64> = try std.num.parse_u64(word[1])
+    let modes = if word[2] == "modes" { true } else if word[2] == "plain" { false } else { return .None }
+    match limit {
+        .Some(n) => if n >= 4 && n <= MOST { .Some(demo.Entry { method, limit: n, modes }) } else { .None }
+        .None => .None
+    }
+}
+
+/// Makes the database, with `rows` rows that are always the same.
+pub fn fill(path: str, rows: u64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec(SCHEMA)?
+    let _ = db.exec("BEGIN")?
+    for i in 1..rows + 1 {
+        let _ = db.exec_params(INSERT, [
+            bsqlite.OwnedVal.Int(i.to_i64()), bsqlite.OwnedVal.Int((i * 7919 % 5000).to_i64()),
+            bsqlite.OwnedVal.Int(cents_of(i).to_i64()),
+            bsqlite.OwnedVal.Text(std.bytes.of_str("order $i, leave at the door")),
+        ])?
+    }
+    let _ = db.exec("COMMIT")?
+}
+
+priv fn cents_of(id: u64) -> u64 { id * 31 % 10_000 }
+
+/// Which rows a query reads: the first and the last. `work` is as in [[demo.Arrival]].
+priv fn range_of(work: u64, times: u64, rows: u64) -> (u64, u64) {
+    let wide = std.u64.saturating_mul(std.u64.saturating_mul(MEAN_ROWS, times), work) / demo.ONE
+    let n = std.num.max(1, std.num.min(wide, rows))
+    // Any place that depends on nothing but the request will do.
+    let first = std.u64.wrapping_mul(work, 7919) % (rows - n + 1) + 1
+    (first, first + n - 1)
+}
+
+/// Runs one query, and checks that it read as many rows as it should.
+priv fn ask_shop(mut db: bsqlite.Database, first: u64, last: u64) -> bool needs { std.sys.Fs } {
+    let ends = [bsqlite.OwnedVal.Int(first.to_i64()), bsqlite.OwnedVal.Int(last.to_i64())]
+    match (try db.query_params(QUERY, ends)) {
+        .Ok(found) => found.cell(0, 0) is .Some(.Int(n)) && n.to_u64() == last - first + 1
+        .Err(_) => false
+    }
+}
+
+/// One connection for each request that the limiter may let in, so nobody waits for one.
+priv layer Shop(
+    idle: std.sync.Channel<bsqlite.Database>, trouble: Trouble, part_ns: u64, rows: u64,
+    began_ns: std.sync.Atomic<u64>, stopped: std.sync.WaitFlag,
+): Backend needs { std.sys.Clock, std.sys.Fs } {
+    fn begin() { began_ns.store(std.sys.Clock.now() + LEAD_NS, .SeqCst) }
+    fn ask(work: u64) -> Answer {
+        let start_ns = std.sys.Clock.now()
+        let since = std.u64.saturating_sub(start_ns, began_ns.load(.SeqCst))
+        let times: u64 = if trouble == .Queries && since / part_ns == 1 { 3 } else { 1 }
+        let db = idle.recv() ?? { return .Broken }
+        let (first, last) = range_of(work, times, rows)
+        let good = ask_shop(mut db, first, last)
+        match move idle.try_send(move db) {
+            .Ok(_) => {}
+            .Err(.Full { item }) => { bsqlite.Database.close(move item); return .Broken }
+            .Err(.Closed { item }) => { bsqlite.Database.close(move item); return .Broken }
+        }
+        // Nothing stops a query whose caller gave up, so its work was wasted.
+        if !good { .Broken }
+        else if std.sys.Clock.now() - start_ns > demo.DEADLINE_NS { .Late }
+        else { .Done }
+    }
+    fn stop() { stopped.notify_all() }
+}
+
+/// Opens the connections, then runs the server in front of them.
+priv fn serve_queries(
+    p: Parts, idle: std.sync.Channel<bsqlite.Database>, path: str, trouble: Trouble, part_ns: u64, rows: u64,
+    began_ns: std.sync.Atomic<u64>, stopped: std.sync.WaitFlag, ready: std.sync.Channel<u16>,
+) -> bool needs { std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+    for _ in 0..MOST {
+        let db = bsqlite.Database.open(path) catch { _ => return false }
+        match move idle.try_send(move db) {
+            .Ok(_) => {}
+            .Err(.Full { item }) => { bsqlite.Database.close(move item); return false }
+            .Err(.Closed { item }) => { bsqlite.Database.close(move item); return false }
+        }
+    }
+    provide { Shop(idle, trouble, part_ns, rows, began_ns, stopped) } {
+        run_server(p.gate, p.pool, stopped, ready)
+    }
+}
+
+/// Like [[serve]], but for a backend that reads the database at `path`, which has `rows` rows.
+pub fn serve_shop(
+    config: pricolici.Config, path: str, trouble: Trouble, part_ns: u64, rows: u64,
+    ready: std.sync.Channel<u16>,
+) needs { std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } fails { Fault } {
+    let p = new_parts(config)?
+    let idle: std.sync.Channel<bsqlite.Database> = std.sync.Channel.new(MOST)
+    let began_ns: std.sync.Atomic<u64> = std.sync.Atomic.new(std.u64.MAX)
+    let ran = serve_queries(p, idle, path, trouble, part_ns, rows, began_ns, p.stopped, ready)
+    std.sync.Channel.close_drain(move idle) { move db => bsqlite.Database.close(move db) }
+    close_parts(move p, ran)?
+}
