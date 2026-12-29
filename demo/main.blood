@@ -3,11 +3,12 @@
 /// modes, `demo split` those of all four combinations of the two changes, `demo healthy` and
 /// `demo pressure` those from before and after each fix for a healthy service, and `demo recovery` and
 /// `demo after` those from before and after each shorter wait in Degraded. `demo alarms` and
-/// `demo shared-alarms` do so for the fix for false alarms, on each kind of backend.
+/// `demo shared-alarms` do so for the first fix for false alarms, on each kind of backend, and `demo bursts`
+/// and `demo shared-bursts` for the second.
 namespace demo
 
 priv const USAGE: str =
-    "usage: demo [SEED] | results|raw SCENARIO LOAD | judge|split|healthy|pressure|recovery|after|alarms"
+    "usage: demo [SEED] | results|raw SCENARIO LOAD | judge|split|healthy|pressure|recovery|after|alarms|bursts"
 
 priv fn number(s: str) -> Option<u64> {
     let n: Option<u64> = try std.num.parse_u64(s)
@@ -39,7 +40,7 @@ pub fn main() -> u8 {
         let args = std.os.args()
         if args.len() == 1 && (args[0] == "judge" || args[0] == "split" || args[0] == "healthy"
             || args[0] == "pressure" || args[0] == "recovery" || args[0] == "after" || args[0] == "alarms"
-            || args[0] == "shared-alarms") {
+            || args[0] == "shared-alarms" || args[0] == "bursts" || args[0] == "shared-bursts") {
             let input = std.sys.Stdio.read_all_bytes(16_000_000) catch { std.sys.IoError { .. } => return 1 }
             let text = std.bytes.Bytes.into_str_lossy(move input)
             let tables = if args[0] == "judge" {
@@ -56,6 +57,10 @@ pub fn main() -> u8 {
                 healthy(text, ALARM_LOADS, 1)
             } else if args[0] == "shared-alarms" {
                 healthy(unshared(text), SHARED_LOADS, 0)
+            } else if args[0] == "bursts" {
+                healthy(text, BURST_LOADS, 1)
+            } else if args[0] == "shared-bursts" {
+                healthy(unshared(text), SHARED_BURST_LOADS, 0)
             } else {
                 healthy(text, PRESSURE_LOADS, 0)
             }

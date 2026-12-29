@@ -128,11 +128,12 @@ split-control:
     just variant "$work" neither yes yes
     just variant "$work" latency no yes
     just at "$work" both b20f3bb
-    grep -q 'overload: 200, latency: 2000, pressure: 300 },$' core/config.blood
+    grep -q 'overload: 200, latency: 2000, pressure: 500 },$' core/config.blood
     grep -qx '    pub recovery_dwell_ns: u64 = 2_000_000_000,' core/config.blood
     for v in off on; do
         mkdir "$work/src-$v" && cp -r core "$work/src-$v/"
-        sed -i 's/overload: 200, latency: 2000, pressure: 300 }/overload: 50, latency: 2000, pressure: 50 }/' \
+        sed -i -e 's/overload: 200, latency: 2000, pressure: 500 }/overload: 50, latency: 2000, pressure: 50 }/' \
+            -e 's/overload: 300, latency: 4000, pressure: 500 }/overload: 300, latency: 4000, pressure: 300 }/' \
             "$work/src-$v/core/config.blood"
         sed -i 's/recovery_dwell_ns: u64 = 2_000_000_000/recovery_dwell_ns: u64 = 5_000_000_000/' \
             "$work/src-$v/core/config.blood"
@@ -234,6 +235,30 @@ alarms:
         printf '## Workers with a queue\n\n' && cat "$work/tables"
     } > RESULTS-alarms.md
 
+# Judges the second fix for false alarms, on seeds of its own and both kinds of backend. Rewrites RESULTS-bursts.md.
+bursts:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    just at "$work" old 4993c42
+    just at "$work" new 04d1747
+    {
+        for v in old new; do for s in slower fewer; do for load in 640 790 930 1160; do
+            echo "$v $s $load"
+        done; done; done
+        for v in old new; do for s in shared-slower shared-fewer; do for load in 370 420 470 560; do
+            echo "$v $s $load"
+        done; done; done
+    } | xargs -P "$(nproc)" -L 1 bash -c '"$0/$1" raw "$2" "$3" | sed "s/^/$1 /" > "$0/$1-$2-$3"' "$work"
+    cat "$work"/{old,new}-{slower,fewer}-* | "$work/new" bursts > "$work/tables"
+    cat "$work"/{old,new}-shared-* | "$work/new" shared-bursts > "$work/tables-shared"
+    {
+        cat demo/bursts-head.md
+        printf '## Cores that share the work\n\n' && cat "$work/tables-shared"
+        printf '## Workers with a queue\n\n' && cat "$work/tables"
+    } > RESULTS-bursts.md
+
 [private]
 recovery-at new loads name:
     #!/usr/bin/env bash
@@ -331,6 +356,30 @@ real-alarms:
     cat real/alarm-head.md "$work/tables" > RESULTS-real-alarms.md
     cp "$work/all" real/alarm-runs.txt
 
+# Compares the limiter before and after the second fix for false alarms, on the backend that needs the
+# processor. Rewrites RESULTS-real-bursts.md and real/burst-runs.txt. Takes 35 minutes on 4 idle cores.
+real-bursts:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    just real-at "$work" old 4993c42
+    just real-at "$work" new 04d1747
+    "$work/new/real" fill "$work/new/shop.db"
+    cp "$work/new/shop.db" "$work/old/shop.db"
+    export part=10000 load=400
+    for seed in $(seq 961 970); do
+        for n in old-fixed-20-modes new-fixed-20-modes new-fixed-20-plain \
+            old-gradient-20-modes new-gradient-20-modes new-gradient-20-plain; do echo "$n"; done \
+            | shuf | while read -r n; do
+                real/cpu-one.sh "$work/${n%%-*}" "${n#*-}" queries "$seed" < /dev/null
+            done
+    done
+    for v in old new; do cat "$work/$v"/counts-* | sed -E "s/ (fixed|gradient)-/ $v-\1-/"; done > "$work/all"
+    "$work/new/real" bursts < "$work/all" > "$work/tables"
+    cat real/burst-head.md "$work/tables" > RESULTS-real-bursts.md
+    cp "$work/all" real/burst-runs.txt
+
 [private]
 real-recovery-at new first name:
     #!/usr/bin/env bash
@@ -366,4 +415,5 @@ real-check:
     done
     cat real/cpu-head.md <("$work/real" cpu < real/cpu-runs.txt) | cmp - RESULTS-real-cpu.md
     cat real/alarm-head.md <("$work/real" alarms < real/alarm-runs.txt) | cmp - RESULTS-real-alarms.md
+    cat real/burst-head.md <("$work/real" bursts < real/burst-runs.txt) | cmp - RESULTS-real-bursts.md
     echo "ok: the results of the real server follow from their counts"

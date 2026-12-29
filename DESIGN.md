@@ -246,9 +246,9 @@ Weak evidence is left out:
 
 | Condition | Meaning | *Provisional* |
 |---|---|---|
-| `SE` | O or R is at or above its enter-Shedding threshold | O 300, R 4000, P 300 |
+| `SE` | O or R is at or above its enter-Shedding threshold | O 300, R 4000, P 500 |
 | `SL` | O and R are both below their leave-Shedding thresholds | O 100, R 2500, P 100 |
-| `DE` | O or R is at or above its enter-Degraded threshold | O 200, R 2000, P 300 |
+| `DE` | O or R is at or above its enter-Degraded threshold | O 200, R 2000, P 500 |
 | `DL` | O and R are both below their leave-Degraded thresholds | O 10, R 1500, P 10 |
 
 `Limiter.new` requires each leave threshold to be below its enter threshold, `DE` below `SE` (P may be
@@ -559,9 +559,9 @@ What it doesn't do:
   gets 2.2 points less, though only as a tie over the seeds. At 1350 it gets up to 4.4 points more.
 - **AIMD and Fixed 100 had no criteria.** AIMD gains up to 2.4 points and Critical loses up to 1.0. Fixed 100
   loses up to 1.4 points at 1100 requests/s.
-- **A backend that is slow but refuses less than 30%** doesn't end Normal until 5% of its results are
-  overloads (since "False alarms", 20%). A lower `enter_degraded.pressure` makes it act sooner, and costs a
-  busy service more.
+- **A backend that is slow but refuses less than 30%** (since "The other half of the false alarms", 50%)
+  doesn't end Normal until 5% of its results are overloads (since "False alarms", 20%). A lower
+  `enter_degraded.pressure` makes it act sooner, and costs a busy service more.
 
 Not simulated: retries, callers that use Degraded to send cheaper requests, and several limiters in front of
 one backend.
@@ -781,6 +781,69 @@ server, and Critical keeps nearly all its protection. What it costs:
   Gradient gives Critical 2.5 to 4.3 points less during the trouble than before, and AIMD 1.9 to 3.3. Over
   the whole run that is within criterion 3. A lower `enter_degraded.overload` undoes it.
 - **A limit that is far too high.** Fixed at 100 loses up to 7.0 points of good answers when overloaded.
+
+### The other half of the false alarms
+
+**The question.** After the last change, latency under pressure caused most of what modes still cost a
+healthy service on shared cores. A burst makes answers slow and fills the limit, so for a window more than
+30% of requests are refused.
+
+**What was compared,** on seeds that had been run before, with both backends:
+
+| Rule for latency | Gradient at 450/s on shared cores, before the trouble | Critical at worst, up to 850/s in front of a queue | Critical at worst, beyond capacity |
+|---|---|---|---|
+| P 300, as now | 91.6% (96.7% without modes) | | |
+| P 400 | 94.9% | -0.4 | -4.1 |
+| P 500 | 96.3% | -1.1 | -4.9 |
+| P 600 | 96.4% | -3.0 | -4.8 |
+| P 300, two windows in a row | 96.1% | -0.8 | -3.8 |
+| P 300, three in a row | 96.4% | -1.8 | -7.2 |
+| never | 96.4% | -7.7 | -16.6 |
+
+Both columns on Critical are for Fixed 20 and Gradient, over the whole run. How long it lasts tells no more
+than how much is refused, as "Busy or overloaded" found before. So the simplest is judged: P 500
+(*provisional*) for entering Degraded and Shedding. Raising only Shedding's level leaves most of the cost,
+and Degraded's may not be above it.
+
+**The price.** With 10 to 20% more work than the backend can do, about that share is refused, so P stays
+below 500. Then Normal goes on, where Degraded used to protect Critical. That is the case for not doing it.
+
+**How it is judged in the simulator.** `just bursts` compares the versions before and after on seeds 721 to
+740: a queue at 640, 790, 930 and 1160 requests/s, and shared cores at 370, 420, 470 and 560. The criteria
+are those of "False alarms", with the first at 790, 930, 370 and 420. The third allows Critical 2 points in
+every setting. **It should fail at 1160 and 560,** which are beyond capacity.
+
+**How it is judged on the real server.** `just real-bursts` does what `just real-alarms` did, on seeds 961
+to 970, with the same three claims. The first is likely to fail for Fixed 20: modes cost it only 2.5 points
+now, so it can hardly gain 2.0. The second is the one that matters.
+
+None of these seeds had been run when this was committed.
+
+**The result in the simulator: 8 of 12 criteria are met.** All numbers are in
+[RESULTS-bursts.md](RESULTS-bursts.md).
+
+1. **Met.** Before the trouble, modes cost Gradient nothing at 420 requests/s on shared cores. It was 2.4
+   points. At 470, 94% of capacity, good answers rise from 88.4% to 94.8%.
+2. **Met, but for Fixed 20 in front of a queue.** It loses in two settings where one was allowed, by 0.1
+   points each. On shared cores both limiters win six settings of eight and lose none.
+3. **Met only for Fixed 20 in front of a queue.** Beyond capacity Critical loses 2.8 points with Fixed 20
+   and 3.4 with Gradient on shared cores, and 4.6 with Gradient in front of a queue. In every setting below
+   capacity it loses at most 1.0. This was expected.
+
+**The result on the real server: 3 of 6 checks hold.** All numbers are in
+[RESULTS-real-bursts.md](RESULTS-real-bursts.md). The runs count: 45 of 715,062 requests were late or
+unanswered.
+
+1. **Not met.** Before the trouble Fixed 20 gains 2.4 points on 6 of 10 seeds, and Gradient 3.8 on 7. Nine
+   were needed.
+2. **Met for Fixed 20,** which does 0.6 points better with modes than without, no more than noise. **Just
+   missed for Gradient:** 1.1 points, where 1.0 was allowed. With the old rule it was 4.9 in the same runs.
+3. **Met.** Critical loses nothing during the trouble.
+
+**Why it stays:** false alarms hit any busy service, and this removes most of them, in the simulator and on
+the server. The loss needs a backend that gets more than it can do for a long time without many timeouts. If
+yours does, and critical work matters more than the rest, set both `enter_degraded.pressure` and
+`enter_shedding.pressure` to 300.
 
 ## A slow recovery
 
@@ -1017,8 +1080,9 @@ Accepted as proposed at the end of Phase 0.
 
 8. **Latency only counts under pressure,** and **gradual Shedding is a setting, off by default.** Both began as
    one change, which failed two of its three criteria. The numbers are under "Telling the two changes apart".
-9. **Latency can end Normal only when 30% of requests fail or are refused.** A first fix made it last three
-   windows instead, which failed two of its three criteria. The numbers are under "Busy or overloaded".
+9. **Latency can end Normal only when 50% of requests fail or are refused.** It was 30% until "The other
+   half of the false alarms". A first fix made it last three windows instead, which failed two of its three
+   criteria. The numbers are under "Busy or overloaded".
 10. **Degraded has a shorter wait after Shedding.** A shorter wait in all of Degraded failed a criterion,
     and this one missed one for Gradient. The numbers are under "A slow recovery".
 

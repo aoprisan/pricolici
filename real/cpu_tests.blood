@@ -136,7 +136,7 @@ test "the report on false alarms finds each claim that holds and each that doesn
         if part == 0 { if e == 0 || e == 3 { 77 } else if e == 1 || e == 4 { 79 } else { 80 } }
         else if part == 1 && rank == 0 && (e == 1 || e == 4) { 57 }
         else { 60 }
-    }, 1, ["queries"], ALARM_NAMES, ALARM_SEED)) ?? ""
+    }, 1, ["queries"], ALARM_NAMES, ALARM_SEED), ALARM_SEED) ?? ""
     assert text.contains("The runs count.")
     for name in ["Fixed 20", "Gradient"] {
         assert text.contains("answers | $name | 2.0 points more, on 10 of 10 seeds | holds |")
@@ -149,11 +149,13 @@ test "the report on false alarms finds each claim that holds and each that doesn
         else if part == 1 && rank == 0 && (e == 1 || e == 4) { 56 }
         else { 80 }
     }, 1, ["queries"], ALARM_NAMES, ALARM_SEED)
-    let text = alarm_report(bad) ?? ""
+    let text = alarm_report(bad, ALARM_SEED) ?? ""
     assert text.contains("answers | Fixed 20 | 20.0 points more, on 8 of 10 seeds | **doesn't hold** |")
     assert text.contains("answers | Gradient | -2.0 points more, on 0 of 10 seeds | **doesn't hold** |")
     assert text.contains("little | Gradient | 2.0 points fewer than without | **doesn't hold** |")
     assert text.contains("trouble | Fixed 20 | 24.0 points fewer | **doesn't hold** |")
-    assert alarm_report("$bad$bad") is .None
-    assert alarm_report(bad.replace("queries", "cores")) is .None
+    assert alarm_report("$bad$bad", ALARM_SEED) is .None
+    assert alarm_report(bad.replace("queries", "cores"), ALARM_SEED) is .None
+    // Each fix has seeds of its own.
+    assert alarm_report(bad, BURST_SEED) is .None
 }

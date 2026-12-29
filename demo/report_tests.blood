@@ -90,7 +90,7 @@ test "every trial has seeds and loads of its own" {
     let loads: Vec<u64> = []
     for list in [
         FRESH_LOADS, SPLIT_LOADS, HEALTHY_LOADS, PRESSURE_LOADS, RECOVERY_LOADS, AFTER_LOADS, ALARM_LOADS,
-        SHARED_LOADS,
+        SHARED_LOADS, BURST_LOADS, SHARED_BURST_LOADS,
     ] {
         for x in list {
             assert !loads.contains(x)
