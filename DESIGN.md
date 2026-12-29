@@ -660,6 +660,16 @@ larger there, so it has only two claims, both for Fixed 20:
 2. With three workers left, Critical gets at most 3.0 points fewer during the trouble. When service slows
    instead, Critical varied from 48% to 94% between seeds, so ten seeds can't tell; that is only reported.
 
+**The result: it failed the third.** The numbers are in [RESULTS-recovery.md](RESULTS-recovery.md) and
+[RESULTS-real-recovery.md](RESULTS-real-recovery.md).
+
+1. **Met.** Fixed 20 gives 5.7 points more after the trouble and Gradient 3.4, and neither loses a setting.
+2. **Met.** Fixed 20 wins seven of eight settings by up to 0.5 points, Gradient two by up to 0.6. No losses.
+3. **Not met.** With Gradient, Critical loses 4.0 points at 1400 requests/s with three workers left. With
+   Fixed 20 it loses 0.4 at worst.
+
+On the real server both claims hold: 4.2 points more after the trouble, and 0.1 fewer for Critical.
+
 ## What the compiler does and doesn't enforce
 
 Tried on 0.0.25, from a separate package:
