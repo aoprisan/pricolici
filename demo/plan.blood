@@ -108,11 +108,16 @@ pub const SPLIT_LOADS: [u64; 4] = [400, 700, 850, 1800]
 pub const HEALTHY_SEED: u64 = 301
 pub const HEALTHY_LOADS: [u64; 4] = [500, 800, 950, 1300]
 
+/// The seeds and loads that judge the second fix, by pressure. None had been run when they were chosen.
+pub const PRESSURE_SEED: u64 = 401
+pub const PRESSURE_LOADS: [u64; 4] = [880, 960, 1100, 1350]
+
 /// The first of the 20 seeds that go with a load, if it is one that `demo raw` knows.
 pub fn seed_for(load: u64) -> Option<u64> {
     for x in FRESH_LOADS { if x == load { return .Some(FRESH_SEED) } }
     for x in SPLIT_LOADS { if x == load { return .Some(SPLIT_SEED) } }
     for x in HEALTHY_LOADS { if x == load { return .Some(HEALTHY_SEED) } }
+    for x in PRESSURE_LOADS { if x == load { return .Some(PRESSURE_SEED) } }
     .None
 }
 

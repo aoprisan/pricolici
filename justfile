@@ -110,7 +110,7 @@ variant dir name undo_latency undo_room:
     just demo-with "{{dir}}" {{name}}
 
 # Checks what `just split` compares, run by run. Undoing both changes must give the modes of Phase 3. Today's
-# core, with `latency_windows` at 1, must give "only latency", or "both" with `gradual_shedding` on too.
+# core, with `enter_degraded.pressure` at 50, must give "only latency", or "both" with `gradual_shedding` on too.
 split-control:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -120,10 +120,10 @@ split-control:
     just variant "$work" neither yes yes
     just variant "$work" latency no yes
     just at "$work" both b20f3bb
-    grep -qx '    pub latency_windows: u64 = 3,' core/config.blood
+    grep -q 'latency: 2000, pressure: 300 },$' core/config.blood
     for v in off on; do
         mkdir "$work/src-$v" && cp -r core "$work/src-$v/"
-        sed -i 's/pub latency_windows: u64 = 3/pub latency_windows: u64 = 1/' "$work/src-$v/core/config.blood"
+        sed -i 's/latency: 2000, pressure: 300 }/latency: 2000, pressure: 50 }/' "$work/src-$v/core/config.blood"
     done
     grep -qx '    pub gradual_shedding: bool = false,' core/config.blood
     sed -i 's/pub gradual_shedding: bool = false/pub gradual_shedding: bool = true/' "$work/src-on/core/config.blood"
@@ -155,7 +155,7 @@ split:
     cat "$work"/{neither,latency,room,both}-* | "$work/both" split > "$work/tables"
     cat demo/split-head.md "$work/tables" > RESULTS-split.md
 
-# Judges the fix for a healthy service, on seeds of its own, and rewrites RESULTS-healthy.md.
+# Judges the first fix for a healthy service, on seeds of its own, and rewrites RESULTS-healthy.md.
 healthy:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -168,3 +168,26 @@ healthy:
     done; done; done | xargs -P "$(nproc)" -L 1 bash -c '"$0/$1" raw "$2" "$3" | sed "s/^/$1 /" > "$0/$1-$2-$3"' "$work"
     cat "$work"/old-* "$work"/new-* | "$work/new" healthy > "$work/tables"
     cat demo/healthy-head.md "$work/tables" > RESULTS-healthy.md
+
+# Judges the second fix, by pressure, on seeds of its own, and rewrites RESULTS-pressure.md. The first
+# comparison is with no fix, and is the one that counts. The other is with the first fix.
+pressure:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    just at "$work" before ce633a2
+    just at "$work" lasting f88cf73
+    just at "$work" new bcc9f73
+    for v in before lasting new; do for s in slower fewer; do for load in 880 960 1100 1350; do
+        echo "$v $s $load"
+    done; done; done | xargs -P "$(nproc)" -L 1 bash -c '"$0/$1" raw "$2" "$3" > "$0/$1-$2-$3"' "$work"
+    cat "$work"/new-* | sed 's/^/new /' > "$work/all-new"
+    for v in before lasting; do
+        cat "$work/$v"-* | sed 's/^/old /' | cat - "$work/all-new" | "$work/new" pressure > "$work/tables-$v"
+    done
+    {
+        cat demo/pressure-head.md
+        printf '## Against no fix\n\n' && cat "$work/tables-before"
+        printf '## Against the first fix\n\n' && cat "$work/tables-lasting"
+    } > RESULTS-pressure.md

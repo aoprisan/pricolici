@@ -231,9 +231,11 @@ Three signals are read when a window closes:
 - **P,** the pressure: overloads and requests refused at the limit, as thousandths of the window's results
   and those refusals.
 
-**R only counts under pressure.** Below, "O or R is at" a level means that O has reached the O level, or that
-R has reached the R level while P has reached the O level. High latency alone isn't an overload: if the
-answers still arrive and nobody is turned away, there is nothing to protect.
+**R only counts under pressure.** Below, "O or R is at" a level means that O has reached the O level, or
+that R has reached the R level while P has reached the P level. High latency alone isn't an overload: if the
+answers still arrive and nobody is turned away, there is nothing to protect. A burst turns a few away even
+when the backend is healthy, so entering Degraded by latency takes much more than a few: "Busy or
+overloaded" has the measurements.
 
 Weak evidence is left out:
 
@@ -244,15 +246,15 @@ Weak evidence is left out:
 
 | Condition | Meaning | *Provisional* |
 |---|---|---|
-| `SE` | O or R is at or above its enter-Shedding threshold | O 300, R 4000 |
-| `SL` | O and R are both below their leave-Shedding thresholds | O 100, R 2500 |
-| `DE` | O or R is at or above its enter-Degraded threshold | O 50, R 2000 |
-| `DL` | O and R are both below their leave-Degraded thresholds | O 10, R 1500 |
+| `SE` | O or R is at or above its enter-Shedding threshold | O 300, R 4000, P 300 |
+| `SL` | O and R are both below their leave-Shedding thresholds | O 100, R 2500, P 100 |
+| `DE` | O or R is at or above its enter-Degraded threshold | O 50, R 2000, P 300 |
+| `DL` | O and R are both below their leave-Degraded thresholds | O 10, R 1500, P 10 |
 
-`Limiter.new` requires each leave threshold to be below its enter threshold, `DE` below `SE`, and `DL` at
-or below `SL`. The lowest latency threshold must be at least 1100, because a healthy service sits at
-about 1000 and Shedding would otherwise never end. So `SE` implies `DE`, `DL` implies `SL`, and no window
-both enters and leaves a mode.
+`Limiter.new` requires each leave threshold to be below its enter threshold, `DE` below `SE` (P may be
+equal), and `DL` at or below `SL`. The lowest latency threshold must be at least 1100, because a healthy
+service sits at about 1000 and Shedding would otherwise never end. So `SE` implies `DE`, `DL` implies `SL`,
+and no window both enters and leaves a mode.
 
 ### Transition table
 
@@ -261,9 +263,9 @@ entered.
 
 | From | When a window closes | To |
 |---|---|---|
-| Normal | `SE` (if by latency: and it has lasted) | Shedding |
-| Normal | `DE` (if by latency: and it has lasted), not that | Degraded |
-| Normal | neither of those | Normal |
+| Normal | `SE` | Shedding |
+| Normal | `DE`, not `SE` | Degraded |
+| Normal | not `DE` | Normal |
 | Degraded | `SE` | Shedding |
 | Degraded | `DL` and dwell | Normal |
 | Degraded | `DL`, no dwell yet | Degraded |
@@ -273,9 +275,8 @@ entered.
 | Shedding | not `SL` | Shedding |
 | Any | no window closes | unchanged |
 
-- Getting worse is immediate for overloads, and in Degraded. Latency can end Normal only after it has been at
-  the `DE` level for `latency_windows` (*provisional:* 3) in a row. A window with too few results, or none that
-  measured latency, neither counts nor breaks the row. "The cost to a healthy service" says why.
+- Getting worse is immediate, and only getting better waits. A dwell on the way up would delay
+  protection.
 - Shedding never goes straight to Normal.
 - A steady signal exactly on an enter threshold enters once and stays, because leaving needs a lower
   one. Whatever the signal does, there is at most one step down per dwell.
@@ -506,17 +507,42 @@ if all three held:
 **The result: it helps, but it failed two of the three.** All numbers are in
 [RESULTS-healthy.md](RESULTS-healthy.md).
 
-1. **Met at 800, not met at 950 requests/s.** There the gap shrank from 10.0 points to 2.9. A log of 8 healthy
-   runs at 950 shows the same cause as before, latency and no overloads: near capacity, a natural queue can last three
-   windows.
+1. **Met at 800, not met at 950 requests/s.** There the gap shrank from 10.0 points to 2.9. A log of 8
+   healthy runs at 950 shows the same cause as before, latency and no overloads: near capacity, a natural
+   queue can last three windows.
 2. **Met.** Gradient wins five settings and loses none, by up to 4.6 points. Fixed 20 ties all eight.
 3. **Met for Fixed 20 (-0.5 at worst), not met for Gradient (-5.1).** The loss is at 1300 requests/s, mostly in
    the parts where the backend is healthy but gets 130% of what it can do: Critical falls there from 96.2% to
    90.1%. Before, single slow windows happened to keep Degraded on. Without modes it is 84.8%.
 
-So latency alone doesn't tell a busy service from an overloaded one. It stays in, on the assumption that a
-service with nothing wrong is the more common case, but `latency_windows: 1` brings back the old behaviour. What was refused
-might tell them apart, since it should be a larger share at 130% load, but nobody has measured that.
+So how long latency lasts doesn't tell a busy service from an overloaded one well enough. The next section
+replaced this rule.
+
+### Busy or overloaded
+
+**What was measured.** P in every window of Normal with high latency (R at least 2000, P at least 50), for
+Gradient with the first fix, on seeds 1 to 8:
+
+| Backend | Requests/s | Windows | P: tenth percentile | median | ninetieth |
+|---|---|---|---|---|---|
+| Healthy | 950 | 245 | 58 | 101 | 194 |
+| Healthy | 1100 | 318 | 81 | 177 | 286 |
+| Healthy | 1300 | 356 | 206 | 302 | 391 |
+| 3 workers left | 950 | 68 | 635 | 714 | 826 |
+
+So how much is refused does separate them, except for a mild overload, which looks like a busy service.
+
+**The rule.** Every threshold has its own level of P. For entering Degraded it is now 300 (*provisional*), the
+same as for Shedding. Before, it was always the O level, so 50. `latency_windows` is gone.
+
+**How it was chosen.** Eleven rules were compared on seeds 301 to 320: acting at once from P 200, 250 or
+300, and below that waiting 3, 5 or 10 windows, or never acting. Longer waits did better, and never acting
+did as well or better than any wait. Never acting below P 300 did best on both the healthy service and
+Critical, and met all three criteria. Those seeds were spent on choosing, so they prove nothing.
+
+**How it will be judged.** `just pressure` runs it on seeds 401 to 420 and 880, 960, 1100 and 1350 requests/s,
+none of which had been run when this was committed. 1100 is there because a mild overload is where this rule is
+most likely to fail. The criteria are the same three, against no fix, with the first at 880 and 960.
 
 Not simulated: retries, callers that use Degraded to send cheaper requests, and several limiters in front of
 one backend.
@@ -650,8 +676,8 @@ Accepted as proposed at the end of Phase 0.
 
 8. **Latency only counts under pressure,** and **gradual Shedding is a setting, off by default.** Both began as
    one change, which failed two of its three criteria. The numbers are under "Telling the two changes apart".
-9. **Latency must last three windows to end Normal,** although that failed two of its three criteria. The
-   numbers are under "The cost to a healthy service".
+9. **Latency can end Normal only when 30% of requests fail or are refused.** A first fix made it last three
+   windows instead, which failed two of its three criteria. The numbers are under "Busy or overloaded".
 
 ## Open questions
 

@@ -86,6 +86,19 @@ test "splitting finds which change costs Critical" {
     assert split(text.replace("both ", "new ")) is .None
 }
 
+test "every trial has seeds and loads of its own" {
+    let loads: Vec<u64> = []
+    for list in [FRESH_LOADS, SPLIT_LOADS, HEALTHY_LOADS, PRESSURE_LOADS] {
+        for x in list {
+            assert !loads.contains(x)
+            loads.push(x)
+        }
+    }
+    assert seed_for(450) == .Some(101) && seed_for(400) == .Some(201)
+    assert seed_for(500) == .Some(301) && seed_for(1350) == .Some(401)
+    assert seed_for(900) is .None
+}
+
 test "the fix for a healthy service is held to each criterion" {
     let text = ""
     for v in ["old", "new"] {
@@ -106,7 +119,7 @@ test "the fix for a healthy service is held to each criterion" {
             }
         }
     }
-    let table = healthy(text) ?? ""
+    let table = healthy(text, HEALTHY_LOADS, 1) ?? ""
     assert table.contains("at 800/s, Gradient against no modes | +0.0 | -1.0 | met |")
     assert table.contains("at 950/s, Gradient against no modes | +0.0 | -1.1 | **not met** |")
     assert table.contains("2. Fixed 20, good answers in 8 settings | | 0 wins, 2 losses | **not met** |")

@@ -1,10 +1,11 @@
 /// `demo` shows one seed over time. `demo results slower|fewer LOAD` compares everything over 20 seeds.
 /// `demo raw slower|fewer LOAD` prints counts on fresh seeds. `demo judge` reads those of the old and new
-/// modes, `demo split` those of all four combinations of the two changes, and `demo healthy` those from before
-/// and after the fix for a healthy service.
+/// modes, `demo split` those of all four combinations of the two changes, and `demo healthy` and
+/// `demo pressure` those from before and after each fix for a healthy service.
 namespace demo
 
-priv const USAGE: str = "usage: demo [SEED] | demo results|raw slower|fewer LOAD | demo judge|split|healthy"
+priv const USAGE: str =
+    "usage: demo [SEED] | demo results|raw slower|fewer LOAD | demo judge|split|healthy|pressure"
 
 priv fn number(s: str) -> Option<u64> {
     let n: Option<u64> = try std.num.parse_u64(s)
@@ -40,15 +41,18 @@ pub fn answer(args: [str]) -> Option<str> fails { pricolici.ConfigError } {
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
-        if args.len() == 1 && (args[0] == "judge" || args[0] == "split" || args[0] == "healthy") {
+        if args.len() == 1 && (args[0] == "judge" || args[0] == "split" || args[0] == "healthy"
+            || args[0] == "pressure") {
             let input = std.sys.Stdio.read_all_bytes(16_000_000) catch { std.sys.IoError { .. } => return 1 }
             let text = std.bytes.Bytes.into_str_lossy(move input)
             let tables = if args[0] == "judge" {
                 judge(text, FRESH_LOADS)
             } else if args[0] == "split" {
                 split(text)
+            } else if args[0] == "healthy" {
+                healthy(text, HEALTHY_LOADS, 1)
             } else {
-                healthy(text)
+                healthy(text, PRESSURE_LOADS, 0)
             }
             match tables {
                 .Some(t) => {
