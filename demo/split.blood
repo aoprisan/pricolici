@@ -60,11 +60,11 @@ priv fn tally(runs: [Count], version: u64, entry: u64) -> (u64, u64) {
     (wins, losses)
 }
 
-/// How far Gradient with modes is below Gradient without, before the trouble at 850 requests/s, in tenths of
+/// How far Gradient with modes is below Gradient without, before the trouble in one setting, in tenths of
 /// a point. Entry 1 is Gradient, and entry 4 is Gradient without modes.
-priv fn healthy_gap(runs: [Count], version: u64) -> i64 {
-    let a = cell(runs, version, 2, 1).all
-    let b = cell(runs, version, 2, 4).all
+priv fn healthy_gap(runs: [Count], version: u64, setting: u64) -> i64 {
+    let a = cell(runs, version, setting, 1).all
+    let b = cell(runs, version, setting, 4).all
     (b.early_good.to_i64() - a.early_good.to_i64()) * 1000 / a.early.to_i64()
 }
 
@@ -80,7 +80,7 @@ pub fn split(text: str) -> Option<str> {
     out.push("| 2. More good: wins, losses of 8 (Fixed 20; Gradient) ")
     out.push("| 3. Critical, worst setting (Fixed 20; Gradient) |\n|---|---|---|---|\n")
     for v in LATENCY..BOTH + 1 {
-        let gap = healthy_gap(runs, v)
+        let gap = healthy_gap(runs, v, 2)
         let (fw, fl) = tally(runs, v, 0)
         let (gw, gl) = tally(runs, v, 1)
         let f = worst_critical(runs, NEITHER, v, 0)

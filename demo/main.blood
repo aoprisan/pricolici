@@ -1,9 +1,10 @@
 /// `demo` shows one seed over time. `demo results slower|fewer LOAD` compares everything over 20 seeds.
 /// `demo raw slower|fewer LOAD` prints counts on fresh seeds. `demo judge` reads those of the old and new
-/// modes, and `demo split` those of all four combinations of the two changes.
+/// modes, `demo split` those of all four combinations of the two changes, and `demo healthy` those from before
+/// and after the fix for a healthy service.
 namespace demo
 
-priv const USAGE: str = "usage: demo [SEED] | demo results|raw slower|fewer LOAD | demo judge|split"
+priv const USAGE: str = "usage: demo [SEED] | demo results|raw slower|fewer LOAD | demo judge|split|healthy"
 
 priv fn number(s: str) -> Option<u64> {
     let n: Option<u64> = try std.num.parse_u64(s)
@@ -21,14 +22,6 @@ pub fn answer(args: [str]) -> Option<str> fails { pricolici.ConfigError } {
     }
     if args.len() != 3 || (args[0] != "results" && args[0] != "raw") { return .None }
     let load = number(args[2]) ?? { return .None }
-    let known = false
-    let raw = args[0] == "raw"
-    let split = false
-    for x in LOADS { known = known || (!raw && x == load) }
-    for x in FRESH_LOADS { known = known || (raw && x == load) }
-    for x in SPLIT_LOADS { split = split || (raw && x == load) }
-    known = known || split
-    if !known { return .None }
     let scenario: Scenario = if args[1] == "slower" {
         .Slower
     } else if args[1] == "fewer" {
@@ -36,17 +29,28 @@ pub fn answer(args: [str]) -> Option<str> fails { pricolici.ConfigError } {
     } else {
         return .None
     }
-    if raw { return .Some(counts(scenario, load, if split { SPLIT_SEED } else { FRESH_SEED })?) }
-    .Some(compare(scenario, load)?)
+    if args[0] == "raw" {
+        let first = seed_for(load) ?? { return .None }
+        return .Some(counts(scenario, load, first)?)
+    }
+    for x in LOADS { if x == load { return .Some(compare(scenario, load)?) } }
+    .None
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
-        if args.len() == 1 && (args[0] == "judge" || args[0] == "split") {
+        if args.len() == 1 && (args[0] == "judge" || args[0] == "split" || args[0] == "healthy") {
             let input = std.sys.Stdio.read_all_bytes(16_000_000) catch { std.sys.IoError { .. } => return 1 }
             let text = std.bytes.Bytes.into_str_lossy(move input)
-            match (if args[0] == "judge" { judge(text) } else { split(text) }) {
+            let tables = if args[0] == "judge" {
+                judge(text, FRESH_LOADS)
+            } else if args[0] == "split" {
+                split(text)
+            } else {
+                healthy(text)
+            }
+            match tables {
                 .Some(t) => {
                     std.sys.Stdio.write_out(t) catch { std.sys.IoError { .. } => return 1 }
                     return 0

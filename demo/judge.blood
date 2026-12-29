@@ -80,10 +80,10 @@ priv fn setting_name(loads: [u64; 4], setting: u64) -> str {
 }
 
 /// Compares the old modes with the new ones, as Markdown.
-pub fn judge(text: str) -> Option<str> {
+pub fn judge(text: str, loads: [u64; 4]) -> Option<str> {
     let list = judged()
-    let settings = 2 * FRESH_LOADS.len()
-    let runs = read(text, ["old", "new"], FRESH_LOADS) ?? { return .None }
+    let settings = 2 * loads.len()
+    let runs = read(text, ["old", "new"], loads) ?? { return .None }
 
     let out = ""
     for e in 0..list.len() {
@@ -107,7 +107,7 @@ pub fn judge(text: str) -> Option<str> {
                 }
             }
             let a = all[0]
-            out.push("| ${setting_name(FRESH_LOADS, setting)}")
+            out.push("| ${setting_name(loads, setting)}")
             out.push(" | ${percent(sum(good[0]), a.offered)} | ${percent(sum(good[1]), a.offered)}")
             out.push(" | ${verdict(good[1], good[0], a.offered)}")
             out.push(" | ${percent(sum(critical[0]), a.critical)} | ${percent(sum(critical[1]), a.critical)}")

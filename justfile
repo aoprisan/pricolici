@@ -110,7 +110,7 @@ variant dir name undo_latency undo_room:
     just demo-with "{{dir}}" {{name}}
 
 # Checks what `just split` compares, run by run. Undoing both changes must give the modes of Phase 3. Today's
-# core must give "only latency", or "both" with `gradual_shedding` on by default.
+# core, with `latency_windows` at 1, must give "only latency", or "both" with `gradual_shedding` on too.
 split-control:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -120,7 +120,11 @@ split-control:
     just variant "$work" neither yes yes
     just variant "$work" latency no yes
     just at "$work" both b20f3bb
-    for v in off on; do mkdir "$work/src-$v" && cp -r core "$work/src-$v/"; done
+    grep -qx '    pub latency_windows: u64 = 3,' core/config.blood
+    for v in off on; do
+        mkdir "$work/src-$v" && cp -r core "$work/src-$v/"
+        sed -i 's/pub latency_windows: u64 = 3/pub latency_windows: u64 = 1/' "$work/src-$v/core/config.blood"
+    done
     grep -qx '    pub gradual_shedding: bool = false,' core/config.blood
     sed -i 's/pub gradual_shedding: bool = false/pub gradual_shedding: bool = true/' "$work/src-on/core/config.blood"
     for v in off on; do just demo-with "$work" $v; done
@@ -150,3 +154,17 @@ split:
     done; done; done | xargs -P "$(nproc)" -L 1 bash -c '"$0/$1" raw "$2" "$3" | sed "s/^/$1 /" > "$0/$1-$2-$3"' "$work"
     cat "$work"/{neither,latency,room,both}-* | "$work/both" split > "$work/tables"
     cat demo/split-head.md "$work/tables" > RESULTS-split.md
+
+# Judges the fix for a healthy service, on seeds of its own, and rewrites RESULTS-healthy.md.
+healthy:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    just at "$work" old ce633a2
+    just at "$work" new f88cf73
+    for v in old new; do for s in slower fewer; do for load in 500 800 950 1300; do
+        echo "$v $s $load"
+    done; done; done | xargs -P "$(nproc)" -L 1 bash -c '"$0/$1" raw "$2" "$3" | sed "s/^/$1 /" > "$0/$1-$2-$3"' "$work"
+    cat "$work"/old-* "$work"/new-* | "$work/new" healthy > "$work/tables"
+    cat demo/healthy-head.md "$work/tables" > RESULTS-healthy.md

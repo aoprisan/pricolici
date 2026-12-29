@@ -52,13 +52,13 @@ test "judging needs a complete set of counts, from the same traffic" {
             }
         }
     }
-    let text = judge("$old$new") ?? ""
+    let text = judge("$old$new", FRESH_LOADS) ?? ""
     assert text.contains("| Slower, 450/s | 50.0 | 60.0 | **wins** +10.0 (20 of 20) | 50.0 | 40.0 |")
     assert text.contains("| 40.0 | **loses** -10.0 (0 of 20) | 75.0 | 100.0 |\n")
-    assert judge(old) is .None
-    assert judge("$old$new$new") is .None
-    assert judge("nonsense") is .None
-    assert judge("$old${new.replace(" 100 60 ", " 101 60 ")}") is .None
+    assert judge(old, FRESH_LOADS) is .None
+    assert judge("$old$new$new", FRESH_LOADS) is .None
+    assert judge("nonsense", FRESH_LOADS) is .None
+    assert judge("$old${new.replace(" 100 60 ", " 101 60 ")}", FRESH_LOADS) is .None
 }
 
 test "splitting finds which change costs Critical" {
@@ -84,4 +84,33 @@ test "splitting finds which change costs Critical" {
     assert table.contains("| Both | +0.0: met | 8, 0; 8, 0: met | -4.0; -4.0: **not met** |")
     assert table.contains("| Fixed 20 | +0.0 | +0.0 | -4.0 | -4.0 |")
     assert split(text.replace("both ", "new ")) is .None
+}
+
+test "the fix for a healthy service is held to each criterion" {
+    let text = ""
+    for v in ["old", "new"] {
+        for s in ["slower", "fewer"] {
+            for load in HEALTHY_LOADS {
+                for e in 0..judged().len() {
+                    for seed in 0..SEEDS {
+                        // New Gradient misses 11 in 1000 before the trouble at 950, and 10 at 800.
+                        let missed: u64 = if load == 800 { 10 } else { 11 }
+                        let early = if v == "new" && e == 1 { 1000 - missed } else { 1000 }
+                        // New Fixed 20 loses good answers at two loads when workers vanish, and Critical too.
+                        let worse = v == "new" && e == 0 && s == "fewer" && load <= 800
+                        let good: u64 = if worse { 499 } else { 500 }
+                        let critical: u64 = if worse { 978 } else { 999 }
+                        text.push("$v $s $load $e $seed 3000 $good 1000 $critical 1000 $early\n")
+                    }
+                }
+            }
+        }
+    }
+    let table = healthy(text) ?? ""
+    assert table.contains("at 800/s, Gradient against no modes | +0.0 | -1.0 | met |")
+    assert table.contains("at 950/s, Gradient against no modes | +0.0 | -1.1 | **not met** |")
+    assert table.contains("2. Fixed 20, good answers in 8 settings | | 0 wins, 2 losses | **not met** |")
+    assert table.contains("2. Gradient, good answers in 8 settings | | 0 wins, 0 losses | met |")
+    assert table.contains("3. Fixed 20, Critical in its worst setting | | -2.1 | **not met** |")
+    assert table.contains("3. Gradient, Critical in its worst setting | | +0.0 | met |")
 }

@@ -261,9 +261,9 @@ entered.
 
 | From | When a window closes | To |
 |---|---|---|
-| Normal | `SE` | Shedding |
-| Normal | `DE`, not `SE` | Degraded |
-| Normal | not `DE` | Normal |
+| Normal | `SE` (if by latency: and it has lasted) | Shedding |
+| Normal | `DE` (if by latency: and it has lasted), not that | Degraded |
+| Normal | neither of those | Normal |
 | Degraded | `SE` | Shedding |
 | Degraded | `DL` and dwell | Normal |
 | Degraded | `DL`, no dwell yet | Degraded |
@@ -273,8 +273,9 @@ entered.
 | Shedding | not `SL` | Shedding |
 | Any | no window closes | unchanged |
 
-- Getting worse is immediate, and only getting better waits. A dwell on the way up would delay
-  protection.
+- Getting worse is immediate for overloads, and in Degraded. Latency can end Normal only after it has been at
+  the `DE` level for `latency_windows` (*provisional:* 3) in a row. A window with too few results, or none that
+  measured latency, neither counts nor breaks the row. "The cost to a healthy service" says why.
 - Shedding never goes straight to Normal.
 - A steady signal exactly on an enter threshold enters once and stays, because leaving needs a lower
   one. Whatever the signal does, there is at most one step down per dwell.
@@ -475,6 +476,30 @@ one. Three things put that in proportion:
   points. So Gradient wins where Shedding holds Fixed back, not because it finds a better limit.
 - These seeds had been run before. The default was chosen on other seeds, and to protect Critical, but this
   isn't an independent test of Gradient.
+
+### The cost to a healthy service
+
+**The fault.** Near capacity, Gradient with modes answered fewer requests than without, before anything went
+wrong. On 8 healthy runs at 850 and 900 requests/s (seeds 1 to 4), a log of every window gave the cause. All 25
+moves to a worse mode came from latency, none from overloads. A burst had filled the limit for one 100 ms
+window, and Degraded then lasted its 5 s dwell.
+
+**What tells a burst from trouble.** On healthy runs with seeds 1 to 6, latency stayed high for one window 22
+times, for two 3 times, and never for three. In trouble, overloads usually came too, and they need no latency.
+So latency must now be high for `latency_windows` (*provisional:* 3) in a row to end Normal.
+
+**A first version was dropped.** There, latency also had to last to go from Degraded to Shedding. On the seeds
+of RESULTS.md, Critical's good answers from Gradient during the trouble (1500 requests/s, three workers) fell
+from 76.4% to 55.9%. Gradient keeps pulling latency down, so even in trouble it is high only in short spells.
+In Degraded something is already known to be wrong, so there latency acts at once. That gave 77.1%.
+
+**How it will be judged.** `just healthy` compares the versions before and after, on seeds 301 to 320 and 500,
+800, 950 and 1300 requests/s, none of which had been run when this was committed. It works if all three hold:
+
+1. Before the trouble, at 800 and at 950 requests/s, Gradient with modes is at most 1 point below Gradient
+   without.
+2. Fixed 20 and Gradient each lose good answers in at most one setting of eight, over the whole run.
+3. Critical's good answers fall by at most 2 points in any setting, for Fixed 20 and for Gradient.
 
 Not simulated: retries, callers that use Degraded to send cheaper requests, and several limiters in front of
 one backend.

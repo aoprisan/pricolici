@@ -104,6 +104,18 @@ pub const FRESH_LOADS: [u64; 4] = [450, 750, 1200, 2000]
 pub const SPLIT_SEED: u64 = 201
 pub const SPLIT_LOADS: [u64; 4] = [400, 700, 850, 1800]
 
+/// The seeds and loads that judge the fix for a healthy service. None had been run when they were chosen.
+pub const HEALTHY_SEED: u64 = 301
+pub const HEALTHY_LOADS: [u64; 4] = [500, 800, 950, 1300]
+
+/// The first of the 20 seeds that go with a load, if it is one that `demo raw` knows.
+pub fn seed_for(load: u64) -> Option<u64> {
+    for x in FRESH_LOADS { if x == load { return .Some(FRESH_SEED) } }
+    for x in SPLIT_LOADS { if x == load { return .Some(SPLIT_SEED) } }
+    for x in HEALTHY_LOADS { if x == load { return .Some(HEALTHY_SEED) } }
+    .None
+}
+
 /// The entries that the change can affect, and Gradient without modes to compare a healthy service with.
 pub fn judged() -> Vec<Entry> {
     [
