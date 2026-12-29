@@ -159,6 +159,12 @@ pub const ALARM_SEED: u64 = 701
 pub const ALARM_LOADS: [u64; 4] = [620, 780, 920, 1150]
 pub const SHARED_LOADS: [u64; 4] = [360, 410, 460, 540]
 
+/// The seeds and loads that judge the higher level of pressure, on the same two backends. None had been run
+/// when they were chosen.
+pub const BURST_SEED: u64 = 721
+pub const BURST_LOADS: [u64; 4] = [640, 790, 930, 1160]
+pub const SHARED_BURST_LOADS: [u64; 4] = [370, 420, 470, 560]
+
 /// The first of the 20 seeds that go with a load, if it is one that `demo raw` knows.
 pub fn seed_for(load: u64) -> Option<u64> {
     for x in FRESH_LOADS { if x == load { return .Some(FRESH_SEED) } }
@@ -169,6 +175,8 @@ pub fn seed_for(load: u64) -> Option<u64> {
     for x in AFTER_LOADS { if x == load { return .Some(AFTER_SEED) } }
     for x in ALARM_LOADS { if x == load { return .Some(ALARM_SEED) } }
     for x in SHARED_LOADS { if x == load { return .Some(ALARM_SEED) } }
+    for x in BURST_LOADS { if x == load { return .Some(BURST_SEED) } }
+    for x in SHARED_BURST_LOADS { if x == load { return .Some(BURST_SEED) } }
     .None
 }
 

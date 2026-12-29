@@ -10,7 +10,7 @@ namespace real
 priv const USAGE: str =
     "real serve ENTRY S MS | drive PORT ENTRY S MS LOAD SEED | sim ENTRY S MS LOAD SEED | report | recovery N"
 priv const USAGE_CPU: str =
-    "real fill DB | speed DB T NAME SEED | serve-cpu DB NAME T MS | drive PORT NAME T MS LOAD SEED | cpu|alarms"
+    "real fill DB | speed DB T NAME SEED | serve-cpu DB NAME T MS | drive PORT NAME T MS LOAD SEED | cpu|bursts"
 
 /// The two algorithms, each with and without modes.
 pub fn entries() -> Vec<demo.Entry> {
@@ -188,12 +188,13 @@ pub fn main() -> u8 {
         if a.len() == 5 && a[0] == "speed" { return speed_command(a) }
         if a.len() == 2 && a[0] == "fill" { return fill_command(a[1]) }
         if a.len() == 6 && a[0] == "sim" { return sim_command(a) }
-        let alone = a.len() == 1 && (a[0] == "report" || a[0] == "cpu" || a[0] == "alarms")
+        let alone = a.len() == 1 && (a[0] == "report" || a[0] == "cpu" || a[0] == "alarms" || a[0] == "bursts")
         if alone || (a.len() == 2 && a[0] == "recovery") {
             let input = std.sys.Stdio.read_all_bytes(16_000_000) catch { std.sys.IoError { .. } => return 1 }
             let text = std.bytes.Bytes.into_str_lossy(move input)
             let made = if a[0] == "report" { report(text) } else if a[0] == "cpu" { cpu_report(text) }
-                else if a[0] == "alarms" { alarm_report(text) }
+                else if a[0] == "alarms" { alarm_report(text, ALARM_SEED) }
+                else if a[0] == "bursts" { alarm_report(text, BURST_SEED) }
                 else { recovery(text, number(a[1]) ?? 0) }
             match made {
                 .Some(text) => return print(text)
