@@ -6,10 +6,10 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/core" "$work/app"
-for f in *.blood; do
-    case $f in *_tests.blood | package.blood) ;; *) cp "$f" "$work/core/" ;; esac
+for f in core/*.blood; do
+    case $f in *_tests.blood | */package.blood) ;; *) cp "$f" "$work/core/" ;; esac
 done
-pin=$(sed -n 's/^ *toolchain: \("[^"]*"\).*/\1/p' package.blood)
+pin=$(sed -n 's/^ *toolchain: \("[^"]*"\).*/\1/p' workspace.blood)
 echo "Workspace { members: [\"core\", \"app\"], toolchain: $pin }" > "$work/workspace.blood"
 echo 'Package { name: "pricolici", caps: [] }' > "$work/core/package.blood"
 echo 'Package { name: "app", caps: [], deps: [Dep { name: "pricolici", caps: [] }] }' > "$work/app/package.blood"

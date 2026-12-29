@@ -1,0 +1,206 @@
+/// A backend with a few workers and a finite queue, behind a limiter.
+///
+/// A caller gives up when its deadline passes, reports `Overload` and returns its permit. The backend
+/// doesn't notice, and still does the work. When its queue is full it rejects at once.
+namespace demo
+
+pub const MS: u64 = 1_000_000
+
+/// How long callers wait. A result within it counts as good.
+pub const DEADLINE_NS: u64 = 100 * MS
+
+/// The backend during one part of a run.
+@derive(Copy)
+pub struct Part { pub length_ns: u64, pub workers: u64, pub mean_ns: u64 }
+
+/// What happened to the requests that arrived during one slice of a run.
+pub struct Slice {
+    /// By priority, most important first.
+    pub offered: [u64; 4],
+    pub good: [u64; 4],
+    pub shed: [u64; 4],
+    /// Admitted, but the caller gave up.
+    pub late: u64,
+    /// Admitted, but the backend's queue was full.
+    pub rejected: u64,
+    /// Callers' waits, in tenths of a millisecond, up to and including the deadline.
+    pub waits: Vec<u64>,
+    /// Requests that arrived in each mode.
+    pub modes: [u64; 3],
+    /// The limit when the last request of the slice arrived.
+    pub limit: u64,
+}
+
+priv const WAIT_UNIT_NS: u64 = 100_000
+
+pub fn Slice.new() -> Slice {
+    Slice {
+        offered: [0; 4], good: [0; 4], shed: [0; 4], late: 0, rejected: 0,
+        waits: Vec.filled(DEADLINE_NS / WAIT_UNIT_NS + 1, 0), modes: [0; 3], limit: 0,
+    }
+}
+
+/// Adds the counts of `other`.
+pub fn Slice.add(mut s: Slice, other: Slice) {
+    for i in 0..4 {
+        s.offered[i] += other.offered[i]
+        s.good[i] += other.good[i]
+        s.shed[i] += other.shed[i]
+    }
+    for i in 0..3 { s.modes[i] += other.modes[i] }
+    for i in 0..s.waits.len() { s.waits[i] += other.waits[i] }
+    s.late += other.late
+    s.rejected += other.rejected
+    s.limit = other.limit
+}
+
+pub fn sum(xs: [u64]) -> u64 {
+    let n: u64 = 0
+    for x in xs { n += x }
+    n
+}
+
+/// The wait that 99% of admitted callers stay within, in tenths of a millisecond. Those who give up
+/// count as waiting for the whole deadline.
+pub fn Slice.p99(s: Slice) -> u64 {
+    let all = sum(s.waits)
+    let seen: u64 = 0
+    for i in 0..s.waits.len() {
+        seen += s.waits[i]
+        if seen * 100 >= all * 99 { return i }
+    }
+    0
+}
+
+/// Work on a worker.
+@derive(Copy)
+priv struct Job { end_ns: u64, id: u64 }
+
+priv struct Backend {
+    parts: Vec<Part>,
+    part: u64,
+    /// When the current part ends.
+    turn_ns: u64,
+    running: Vec<Job>,
+    waiting: std.VecDeque<u64>,
+}
+
+/// Gives waiting work to free workers. Work takes as long as the backend's speed when it starts.
+priv fn start_waiting(mut b: Backend, now_ns: u64, traffic: [Arrival]) {
+    let part = b.parts[b.part]
+    while b.running.len() < part.workers {
+        let id = b.waiting.pop_front() ?? { return }
+        let service_ns = std.num.max(part.mean_ns * traffic[id].work / ONE, 1)
+        b.running.push(Job { end_ns: now_ns + service_ns, id })
+    }
+}
+
+/// Takes one entry out of the two lists of work whose callers still wait, keeping the rest in order.
+priv fn take_out(
+    mut permits: Vec<pricolici.Permit>, mut ids: Vec<u64>, place: u64,
+) -> Option<pricolici.Permit> {
+    if (try ids.remove(place)) is .Err(_) { return .None }
+    match move (try permits.remove(place)) {
+        .Ok(permit) => .Some(move permit)
+        .Err(_) => .None
+    }
+}
+
+priv const NEVER: u64 = std.u64.MAX
+
+priv fn give(mut l: pricolici.Limiter, move p: pricolici.Permit, now_ns: u64, outcome: pricolici.Outcome) {
+    match move l.release(move p, now_ns, outcome) {
+        .Done => {}
+        .Foreign(stray) => pricolici.Permit.abandon(move stray)
+    }
+}
+
+/// Runs the traffic through a limiter and a backend, and returns what happened in slices of `slice_ns`.
+///
+/// `queue` is how much work the backend lets wait.
+pub fn simulate(
+    config: pricolici.Config, traffic: [Arrival], parts: [Part], queue: u64, slice_ns: u64,
+) -> Vec<Slice> fails { pricolici.ConfigError } {
+    let length_ns: u64 = 0
+    for p in parts { length_ns += p.length_ns }
+    let slices: Vec<Slice> = []
+    for _ in 0..(length_ns + slice_ns - 1) / slice_ns { slices.push(Slice.new()) }
+    let b = Backend {
+        parts: parts.to_vec(), part: 0, turn_ns: parts[0].length_ns, running: [], waiting: std.VecDeque.new(),
+    }
+    let l = pricolici.Limiter.new(config)?
+    let permits = Vec.new_linear<pricolici.Permit>()
+    // In order of arrival, so the first is the next to give up.
+    let ids: Vec<u64> = []
+    let next: u64 = 0
+    loop {
+        let first: u64 = 0
+        for i in 0..b.running.len() { if b.running[i].end_ns < b.running[first].end_ns { first = i } }
+        let end_ns = if b.running.len() > 0 { b.running[first].end_ns } else { NEVER }
+        let quit_ns = if ids.len() > 0 { traffic[ids[0]].at_ns + DEADLINE_NS } else { NEVER }
+        let arrive_ns = if next < traffic.len() { traffic[next].at_ns } else { NEVER }
+        let now_ns = std.num.min(std.num.min(end_ns, quit_ns), std.num.min(arrive_ns, b.turn_ns))
+        if arrive_ns == NEVER && ids.len() == 0 && b.running.len() == 0 { break }
+
+        if now_ns == b.turn_ns {
+            if b.part + 1 < b.parts.len() {
+                b.part += 1
+                b.turn_ns += b.parts[b.part].length_ns
+                start_waiting(mut b, now_ns, traffic)
+            } else {
+                b.turn_ns = NEVER
+            }
+        } else if now_ns == end_ns {
+            let id = b.running[first].id
+            if (try b.running.swap_remove(first)) is .Err(_) { break }
+            start_waiting(mut b, now_ns, traffic)
+            // If its caller gave up, nobody is waiting for this.
+            let place = ids.len()
+            for i in 0..ids.len() { if ids[i] == id { place = i } }
+            if take_out(mut permits, mut ids, place) is .Some(permit) {
+                give(mut l, move permit, now_ns, .Success)
+                let a = traffic[id]
+                let at = a.at_ns / slice_ns
+                slices[at].good[a.priority.rank()] += 1
+                slices[at].waits[(now_ns - a.at_ns) / WAIT_UNIT_NS] += 1
+            }
+        } else if now_ns == quit_ns {
+            let at = traffic[ids[0]].at_ns / slice_ns
+            if take_out(mut permits, mut ids, 0) is .Some(permit) {
+                give(mut l, move permit, now_ns, .Overload)
+            }
+            slices[at].late += 1
+            slices[at].waits[DEADLINE_NS / WAIT_UNIT_NS] += 1
+        } else {
+            let a = traffic[next]
+            let rank = a.priority.rank()
+            let at = a.at_ns / slice_ns
+            slices[at].offered[rank] += 1
+            match move l.acquire(now_ns, a.priority) {
+                .Granted(permit) => {
+                    if b.waiting.len() >= queue {
+                        slices[at].rejected += 1
+                        give(mut l, move permit, now_ns, .Overload)
+                    } else {
+                        permits.push_linear(move permit)
+                        ids.push(next)
+                        b.waiting.push_back(next)
+                        start_waiting(mut b, now_ns, traffic)
+                    }
+                }
+                .Shed(_) => slices[at].shed[rank] += 1
+            }
+            let mode: u64 = match l.mode() {
+                .Normal => 0
+                .Degraded => 1
+                .Shedding => 2
+            }
+            slices[at].modes[mode] += 1
+            slices[at].limit = l.snapshot().limit
+            next += 1
+        }
+    }
+    Vec.drain_with(move permits) { move p => pricolici.Permit.abandon(move p) }
+    let _ = pricolici.Limiter.close(move l)
+    slices
+}

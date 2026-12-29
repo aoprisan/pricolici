@@ -1,0 +1,103 @@
+/// What is compared, in which scenarios. DESIGN.md explains the choices, which were made and committed
+/// before the first comparison was run.
+namespace demo
+
+/// The healthy backend can do 1000 requests a second.
+priv const WORKERS: u64 = 10
+priv const SERVICE_NS: u64 = 10 * MS
+pub const QUEUE: u64 = 200
+
+/// Each run has three parts of this length: healthy, in trouble, and healthy again.
+pub const PART_NS: u64 = 40_000 * MS
+pub const SLICE_NS: u64 = 5_000 * MS
+pub const SEEDS: u64 = 20
+
+/// Requests a second.
+pub const LOADS: [u64; 4] = [300, 600, 900, 1500]
+
+@derive(Copy, Eq, Show)
+pub enum Scenario {
+    /// Service time triples.
+    Slower,
+    /// Seven of ten workers disappear.
+    Fewer,
+}
+
+pub fn Scenario.title(s: Scenario) -> str {
+    match s {
+        .Slower => "Service time triples"
+        .Fewer => "Workers drop from 10 to 3"
+    }
+}
+
+pub fn Scenario.parts(s: Scenario) -> Vec<Part> {
+    let healthy = Part { length_ns: PART_NS, workers: WORKERS, mean_ns: SERVICE_NS }
+    let trouble = match s {
+        .Slower => Part { mean_ns: 3 * SERVICE_NS, ..healthy }
+        .Fewer => Part { workers: 3, ..healthy }
+    }
+    [healthy, trouble, healthy]
+}
+
+@derive(Copy, Eq, Show)
+pub enum Method { Fixed, Aimd, Gradient }
+
+/// One limiter in the comparison.
+@derive(Copy, Eq, Show)
+pub struct Entry { pub method: Method, pub limit: u64, pub modes: bool }
+
+/// The sensible Fixed limit: twice the workers.
+pub const FIXED: Entry = Entry { method: .Fixed, limit: 20, modes: true }
+pub const GRADIENT: Entry = Entry { method: .Gradient, limit: 20, modes: true }
+
+/// The two above come first: they are the main comparison.
+pub fn entries() -> Vec<Entry> {
+    [
+        FIXED,
+        GRADIENT,
+        Entry { method: .Aimd, ..FIXED },
+        Entry { modes: false, ..FIXED },
+        Entry { modes: false, ..GRADIENT },
+        Entry { limit: 100, ..FIXED },
+        Entry { limit: 100, modes: false, ..FIXED },
+        Entry { limit: 10, modes: false, ..FIXED },
+        Entry { limit: 15, modes: false, ..FIXED },
+        Entry { limit: 30, modes: false, ..FIXED },
+        Entry { limit: 50, modes: false, ..FIXED },
+    ]
+}
+
+pub fn Entry.name(e: Entry) -> str {
+    let name = match e.method {
+        .Fixed => "Fixed ${e.limit}"
+        .Aimd => "AIMD"
+        .Gradient => "Gradient"
+    }
+    if e.modes { name } else { "$name, no modes" }
+}
+
+pub fn Entry.config(e: Entry) -> pricolici.Config {
+    pricolici.Config {
+        id: 1,
+        algorithm: match e.method {
+            .Fixed => .Fixed
+            .Aimd => .Aimd(pricolici.AimdConfig {})
+            .Gradient => .Gradient(pricolici.GradientConfig {})
+        },
+        initial_limit: e.limit,
+        min_limit: 4,
+        max_limit: 1000,
+        modes: if e.modes { .Some(pricolici.ModeConfig {}) } else { .None },
+    }
+}
+
+/// One run, in slices of [[SLICE_NS]].
+pub fn play(e: Entry, traffic: [Arrival], parts: [Part]) -> Vec<Slice> fails { pricolici.ConfigError } {
+    simulate(e.config(), traffic, parts, QUEUE, SLICE_NS)?
+}
+
+/// The same traffic for every entry and scenario.
+pub fn traffic_for(seed: u64, load: u64) -> Vec<Arrival> {
+    let mixed = std.u64.wrapping_add(std.u64.wrapping_mul(seed, 1_000_003), load)
+    arrivals(mixed, load, 3 * PART_NS)
+}

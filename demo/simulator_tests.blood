@@ -1,0 +1,73 @@
+/// Whether the simulator can be trusted: against queueing theory, and against its own books.
+namespace demo
+
+priv fn open(limit: u64) -> pricolici.Config {
+    pricolici.Config {
+        id: 1, algorithm: .Fixed, initial_limit: limit, min_limit: 4, max_limit: 1_000_000, modes: .None,
+    }
+}
+
+test "arrivals and work have the right means and spread" {
+    let r = Random.new(1)
+    let total: u64 = 0
+    let long: u64 = 0
+    for _ in 0..1_000_000 {
+        let x = exponential(mut r)
+        total += x
+        if x > 3 * ONE { long += 1 }
+    }
+    // The mean is 1, and e^-3 = 4.98% are over 3.
+    assert total / 1_000_000 > ONE * 997 / 1000 && total / 1_000_000 < ONE * 1003 / 1000
+    assert long > 49_100 && long < 50_500
+    let n = arrivals(2, 900, 100_000 * MS).len()
+    assert n > 89_000 && n < 91_000
+}
+
+test "waiting agrees with queueing theory" {
+    // M/M/10 at 70% load. By the Erlang C formula 22.17% of requests wait, 0.739 ms on average over all
+    // requests, so the mean time in the backend is 10.739 ms. Almost nobody reaches the deadline.
+    let total: u64 = 0
+    let count: u64 = 0
+    let shed: u64 = 0
+    for seed in 1..6 {
+        let parts = [Part { length_ns: 200_000 * MS, workers: 10, mean_ns: 10 * MS }]
+        for s in simulate(open(100_000), arrivals(seed, 700, 200_000 * MS), parts, 100_000, 200_000 * MS)? {
+            for i in 0..s.waits.len() { total += s.waits[i] * i }
+            count += sum(s.waits)
+            shed += sum(s.shed)
+        }
+    }
+    assert shed == 0
+    // Waits are rounded down to tenths, so add half of one.
+    let mean_us = (total * 100 + count * 50) / count
+    assert mean_us > 10_520 && mean_us < 10_960
+}
+
+test "every request ends in exactly one way" {
+    let parts = [
+        Part { length_ns: 5_000 * MS, workers: 10, mean_ns: 10 * MS },
+        Part { length_ns: 5_000 * MS, workers: 2, mean_ns: 40 * MS },
+        Part { length_ns: 5_000 * MS, workers: 10, mean_ns: 10 * MS },
+    ]
+    // A limit high enough to fill the queue, so that all endings happen.
+    for limit in [20u64, 300] {
+        let traffic = arrivals(3, 1200, 15_000 * MS)
+        let all = Slice.new()
+        for s in simulate(open(limit), traffic, parts, 50, 1_000 * MS)? { all.add(s) }
+        assert sum(all.offered) == traffic.len()
+        assert sum(all.offered) == sum(all.good) + sum(all.shed) + all.late + all.rejected
+        assert sum(all.good) + all.late == sum(all.waits)
+        assert sum(all.modes) == traffic.len()
+        assert all.late > 0
+        // Even at 20: work whose caller gave up stays in the queue.
+        assert all.rejected > 0
+    }
+}
+
+test "a backend can't do more than its workers allow" {
+    let parts = [Part { length_ns: 60_000 * MS, workers: 10, mean_ns: 10 * MS }]
+    let all = Slice.new()
+    for s in simulate(open(30), arrivals(4, 3000, 60_000 * MS), parts, 200, 60_000 * MS)? { all.add(s) }
+    let per_second = sum(all.good) / 60
+    assert per_second > 950 && per_second < 1050
+}

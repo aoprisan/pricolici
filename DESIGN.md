@@ -321,6 +321,31 @@ workers, 900 requests/s, 100 ms deadline, five seeds of 60 s for each limit, not
 Fixed limit, and may lose while its baseline catches up. Adaptive should win when Fixed was set too
 high, or when the backend loses far more workers. Phase 4 will report whichever happens.
 
+## The comparison
+
+This plan was committed before the first comparison was run. Results are in [RESULTS.md](RESULTS.md).
+
+- **Backend:** ten workers, 10 ms of service on average with exponential times, so 1000 requests/s. Up to
+  200 more can wait in its queue, and beyond that it rejects at once.
+- **Callers:** they arrive at random (Poisson), and don't retry. After 100 ms they give up, report
+  `Overload` and return the permit. The backend doesn't notice, and still does the work.
+- **Priorities:** 10% Critical, 20% High, 40% Normal and 30% Low.
+- **Trouble:** a run is 40 s healthy, 40 s in trouble and 40 s healthy again. In one scenario service time
+  triples; in the other, seven of ten workers disappear.
+- **Load:** 300, 600, 900 and 1500 requests/s, the same traffic for every limiter, over 20 seeds.
+- **Main comparison:** Gradient against Fixed at 20, both with modes, so that only the algorithm differs.
+  20 is twice the workers, about the best healthy limit in the table above.
+- **For reference:** AIMD, both without modes, Fixed at 100 as a limit set badly, and Fixed at 10, 15, 30
+  and 50 to see whether 20 was a fair choice. Every limiter uses its default settings.
+- **Main measure:** good answers, within 100 ms, over the whole run. Second: the same for Critical alone,
+  which is what modes are meant to protect.
+- **Winning** means having more good answers on at least 15 of the 20 seeds. Chance alone does that less
+  than 5% of the time (two-sided sign test). Anything else is a tie. There are many comparisons and no
+  correction for that, so a small gap that just wins isn't strong evidence.
+
+Not simulated: retries, callers that use Degraded to send cheaper requests, and several limiters in front of
+one backend.
+
 ## What the compiler does and doesn't enforce
 
 Tried on 0.0.25, from a separate package:
@@ -344,7 +369,6 @@ Tried on 0.0.25, from a separate package:
 
 ## Later phases
 
-- **Workspace (4):** `toolchain` has to move to `workspace.blood`. 0.0.25 refuses it in a member.
 - **HTTP (5):** an `http.App` or `http.Exchange` handler runs synchronously on the reactor's one
   thread, so a limiter inside it would never see two requests at once. Overlap needs
   `BodyPlan.Worker` routes and a `WorkerPool`, so the adapter should wrap `http.WorkerHandler`. The

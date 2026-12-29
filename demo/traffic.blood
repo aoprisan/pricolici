@@ -1,0 +1,69 @@
+/// Random arrivals, made before the run and so the same for every algorithm. Integers only, so a seed
+/// gives the same traffic everywhere.
+namespace demo
+
+/// SplitMix64, after Sebastiano Vigna's public-domain version.
+@derive(Copy)
+pub struct Random { priv state: u64 }
+
+pub fn Random.new(seed: u64) -> Random { Random { state: seed } }
+
+@overflow(wrap)
+pub fn Random.next(mut r: Random) -> u64 {
+    r.state += 0x9e37_79b9_7f4a_7c15
+    let z = r.state
+    z = (z ^ (z >> 30)) * 0xbf58_476d_1ce4_e5b9
+    z = (z ^ (z >> 27)) * 0x94d0_49bb_1331_11eb
+    z ^ (z >> 31)
+}
+
+/// One, for the numbers that [[exponential]] returns.
+pub const ONE: u64 = 1_048_576
+
+/// An exponential random number with a mean of [[ONE]], by von Neumann's method: it only compares
+/// uniform numbers, so it needs no logarithm and no floats.
+pub fn exponential(mut r: Random) -> u64 {
+    let whole: u64 = 0
+    loop {
+        let first = r.next() >> 32
+        let last = first
+        let falling: u64 = 1
+        loop {
+            let x = r.next() >> 32
+            if x >= last { break }
+            last = x
+            falling += 1
+        }
+        if falling % 2 == 1 { return whole * ONE + (first >> 12) }
+        whole += 1
+    }
+}
+
+/// One request.
+@derive(Copy)
+pub struct Arrival {
+    pub at_ns: u64,
+    pub priority: pricolici.Priority,
+    /// How much service it needs, where [[ONE]] is average.
+    pub work: u64,
+}
+
+/// Requests at `per_second` on average, with random gaps, for `length_ns`.
+pub fn arrivals(seed: u64, per_second: u64, length_ns: u64) -> Vec<Arrival> {
+    let r = Random.new(seed)
+    let out: Vec<Arrival> = []
+    let now_ns: u64 = 0
+    loop {
+        now_ns += exponential(mut r) * (1_000_000_000 / per_second) / ONE
+        if now_ns >= length_ns { return out }
+        // 10% critical, 20% high, 40% normal and 30% low.
+        let priority: pricolici.Priority = match r.next() % 10 {
+            0 => .Critical
+            x if x < 3 => .High
+            x if x < 7 => .Normal
+            _ => .Low
+        }
+        let work = exponential(mut r)
+        out.push(Arrival { at_ns: now_ns, priority, work })
+    }
+}

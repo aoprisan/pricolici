@@ -1,0 +1,40 @@
+namespace demo
+
+test "the sign test needs 15 of 20" {
+    let theirs: Vec<u64> = Vec.filled(20, 10)
+    let ours: Vec<u64> = Vec.filled(20, 10)
+    assert verdict(ours, theirs, 1000) == "tie +0.0 (0 of 20)"
+    for i in 0..14 { ours[i] = 11 }
+    assert verdict(ours, theirs, 1000) == "tie +1.4 (14 of 20)"
+    ours[14] = 11
+    assert verdict(ours, theirs, 1000) == "**wins** +1.5 (15 of 20)"
+    assert verdict(theirs, ours, 1000) == "**loses** -1.5 (0 of 20)"
+}
+
+test "p99 is the wait that 99% stay within" {
+    let s = Slice.new()
+    assert s.p99() == 0
+    s.waits[5] = 99
+    s.waits[700] = 1
+    assert s.p99() == 5
+    s.waits[700] = 2
+    assert s.p99() == 700
+}
+
+test "bad arguments get no answer" {
+    assert answer(["x"])? is .None
+    assert answer(["results", "slower"])? is .None
+    assert answer(["results", "slower", "301"])? is .None
+    assert answer(["results", "sideways", "300"])? is .None
+}
+
+test "traffic depends on the seed and nothing else" {
+    let a = traffic_for(7, 300)
+    let b = traffic_for(7, 300)
+    let c = traffic_for(8, 300)
+    let same = a.len() == b.len()
+    for i in 0..a.len() { same = same && a[i].at_ns == b[i].at_ns && a[i].work == b[i].work }
+    assert same
+    assert a[0].at_ns != c[0].at_ns
+    assert traffic_for(std.u64.MAX, 300).len() > 0
+}

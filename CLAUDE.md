@@ -20,13 +20,15 @@ An adaptive concurrency limiter library for Blood. Read DESIGN.md before changin
 
 ## Toolchain
 
-- Blood 0.0.25, pinned in `package.blood`. It is pre-alpha: don't trust memory for syntax or `std`
+- Blood 0.0.25, pinned in `workspace.blood`. It is pre-alpha: don't trust memory for syntax or `std`
   names.
 - Read `~/.blood/toolchains/v0.0.25/share/skill/SKILL.md` first, then `blood guide language`,
   `ownership`, `testing`, `concurrency` and `packages`.
 - Look up signatures with `blood map --sig` before calling anything.
-- When Phase 4 adds a workspace, the pin has to move to `workspace.blood`: 0.0.25 refuses
-  `toolchain` in a member's manifest.
+- The library is in `core/`, and the simulator and demo in `demo/`. The pin stays in `workspace.blood`:
+  0.0.25 refuses `toolchain` in a member's manifest.
+- `just results` rewrites RESULTS.md. Run it after any change to the core that could alter decisions, and
+  commit whatever it says.
 
 ## Done means
 
