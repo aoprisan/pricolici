@@ -1,0 +1,52 @@
+/// Compares the limiter before and after the fix for false alarms, against the claims in DESIGN.md.
+namespace real
+
+/// None of these seeds had been run when they were chosen.
+pub const ALARM_SEED: u64 = 951
+
+/// Fixed 20 and then Gradient, each before the fix, after it, and without modes.
+priv const ALARM_NAMES: [str; 6] = [
+    "old-fixed-20-modes", "new-fixed-20-modes", "new-fixed-20-plain",
+    "old-gradient-20-modes", "new-gradient-20-modes", "new-gradient-20-plain",
+]
+priv const ALARM_TITLES: [str; 6] = [
+    "Fixed 20, old", "Fixed 20, new", "Fixed 20, no modes",
+    "Gradient, old", "Gradient, new", "Gradient, no modes",
+]
+
+/// Reads the same lines as [[cpu_report]], but with `old-` or `new-` in front of each limiter's name.
+pub fn alarm_report(text: str) -> Option<str> {
+    let b = read_cpu(text, ALARM_NAMES, ALARM_SEED, 1, 6) ?? { return .None }
+    let out = "${validity(b)}\n${speeds(b)}"
+    out.push("## The three claims\n\n| Claim | Limiter | Measured | |\n|---|---|---|---|\n")
+    for first in [0u64, 3] {
+        let name = if first == 0 { "Fixed 20" } else { "Gradient" }
+        let (gain, wins) = better(b, 0, first + 1, first, 0, false)
+        out.push("| 1. A healthy service gets more good answers | $name ")
+        out.push("| ${shown(gain)} points more, on $wins of $RUNS seeds | ${yes(gain >= 20 && wins >= 9)} |\n")
+    }
+    for first in [0u64, 3] {
+        let name = if first == 0 { "Fixed 20" } else { "Gradient" }
+        let (gap, _) = better(b, 0, first + 2, first + 1, 0, false)
+        out.push("| 2. Modes cost a healthy service little | $name ")
+        out.push("| ${shown(gap)} points fewer than without | ${yes(gap <= 10)} |\n")
+    }
+    for first in [0u64, 3] {
+        let name = if first == 0 { "Fixed 20" } else { "Gradient" }
+        let (loss, _) = better(b, 0, first, first + 1, 1, true)
+        out.push("| 3. Critical stays protected during trouble | $name ")
+        out.push("| ${shown(loss)} points fewer | ${yes(loss <= 30)} |\n")
+    }
+    out.push("\n## All numbers\n\n| Limiter | Good, % | before | lowest and highest seed | during | after ")
+    out.push("| Critical good, during | lowest and highest seed |\n|---|---|---|---|---|---|---|---|\n")
+    for entry in 0..6 {
+        out.push("| ${ALARM_TITLES[entry]} | ${shown(good_share(shelf_total(b, 0, entry, RUNS, 3)))} ")
+        out.push("| ${shown(good_share(shelf_total(b, 0, entry, RUNS, 0)))} ")
+        out.push("| ${spread(b, 0, entry, 0, false)} ")
+        out.push("| ${shown(good_share(shelf_total(b, 0, entry, RUNS, 1)))} ")
+        out.push("| ${shown(good_share(shelf_total(b, 0, entry, RUNS, 2)))} ")
+        out.push("| ${shown(critical_share(shelf_total(b, 0, entry, RUNS, 1)))} ")
+        out.push("| ${spread(b, 0, entry, 1, true)} |\n")
+    }
+    .Some(out)
+}

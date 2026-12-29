@@ -17,7 +17,7 @@ test "a query gives the priority and the work, or nothing" {
 
 /// Runs a server and its callers in this process, for three parts of `part_ms`.
 priv fn play(e: demo.Entry, part_ms: u64, load: u64) -> Option<Run> needs {
-    std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock
+    std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio
 } {
     let part_ns = part_ms * demo.MS
     let traffic = traffic_of(load, 1, part_ns)
@@ -25,7 +25,7 @@ priv fn play(e: demo.Entry, part_ms: u64, load: u64) -> Option<Run> needs {
     let run = scope {
         let server = fork { (try serve(config_of(e), parts_of(.Fewer, part_ns), ready)) is .Ok(_) }
         let port: u16 = match (ready.recv_timeout(10_000 * demo.MS)) { .Ok(p) => p, .Err(_) => 0 }
-        let run: Option<Run> = try drive(port, traffic, part_ns, 40)
+        let run: Option<Run> = try drive(port, traffic, part_ns, 40, false)
         let _ = try call(port, "/stop")
         if std.tasks.Task.join_ok(move server) { run } else { .None }
     }
@@ -34,7 +34,9 @@ priv fn play(e: demo.Entry, part_ms: u64, load: u64) -> Option<Run> needs {
 }
 
 test "the whole experiment runs, answers everything and gets every permit back" {
-    provide { std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+    provide {
+        std.tasks.PoolTasks, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Stdio.Capture
+    } {
         if http.WorkerPool.max_workers() < 160 { return }
         let run = play(demo.Entry { modes: false, ..demo.FIXED }, 400, 300) ?? { assert false; return }
         assert run.broken == 0

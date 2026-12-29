@@ -1,6 +1,12 @@
 /// Judges the fixes for a healthy service against the three criteria in DESIGN.md.
 namespace demo
 
+/// Renames the scenarios with shared cores to those with a queue, which are the only names that [[healthy]]
+/// knows.
+pub fn unshared(text: str) -> str {
+    text.replace(" shared-slower ", " slower ").replace(" shared-fewer ", " fewer ")
+}
+
 /// Reads lines from [[counts]] for `old` and `new`, and returns Markdown. `near` is the first of the two loads
 /// that are just below what the backend can do.
 pub fn healthy(text: str, loads: [u64; 4], near: u64) -> Option<str> {

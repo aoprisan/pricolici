@@ -1,10 +1,16 @@
 /// `real serve` runs a server and prints its port. `real drive` sends it traffic and prints counts, and
 /// `real sim` prints those of the simulator for the same traffic. `real report` turns both into Markdown, and
 /// `real recovery` compares two versions.
+///
+/// `real fill` makes the database for `real serve-cpu`, the server whose backend needs the processor, and
+/// `real drive` sends it traffic too, and `real speed` says how
+/// fast the machine is right now. `real cpu` reports on those runs.
 namespace real
 
 priv const USAGE: str =
-    "real serve ENTRY S MS | drive PORT ENTRY S MS LOAD SEED | sim ENTRY S MS LOAD SEED | report|recovery"
+    "real serve ENTRY S MS | drive PORT ENTRY S MS LOAD SEED | sim ENTRY S MS LOAD SEED | report | recovery N"
+priv const USAGE_CPU: str =
+    "real fill DB | speed DB T NAME SEED | serve-cpu DB NAME T MS | drive PORT NAME T MS LOAD SEED | cpu|alarms"
 
 /// The two algorithms, each with and without modes.
 pub fn entries() -> Vec<demo.Entry> {
@@ -48,7 +54,7 @@ pub fn simulated(e: demo.Entry, s: demo.Scenario, traffic: [demo.Arrival], part_
 }
 
 /// One line for each part and priority: `KIND SETTING ENTRY SEED PART RANK OFFERED GOOD REFUSED`.
-priv fn lines(kind: str, setting: str, entry: u64, seed: u64, parts: [Seen]) -> str {
+priv fn lines(kind: str, setting: str, entry: str, seed: u64, parts: [Seen]) -> str {
     let out = ""
     for p in 0..parts.len() {
         for r in 0..4 {
@@ -59,17 +65,48 @@ priv fn lines(kind: str, setting: str, entry: u64, seed: u64, parts: [Seen]) -> 
     out
 }
 
+/// A server to run: the limiter's settings, and what is behind it.
+priv enum Plan {
+    Sleeping { config: pricolici.Config, parts: Vec<demo.Part> },
+    Busy { config: pricolici.Config, path: str, trouble: Trouble, part_ns: u64 },
+}
+
+priv fn part_of(s: str) -> Option<u64> {
+    let ms = number(s) ?? { return .None }
+    if ms == 0 || ms > 600_000 { .None } else { .Some(ms * demo.MS) }
+}
+
 priv fn serve_command(a: [str]) -> u8 needs {
-    std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio
+    std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs
 } {
     let entry = number(a[1]) ?? { return usage() }
     let scenario = scenario_of(a[2]) ?? { return usage() }
-    let part_ms = number(a[3]) ?? { return usage() }
-    if entry >= 4 || part_ms == 0 || part_ms > 600_000 { return usage() }
+    let part_ns = part_of(a[3]) ?? { return usage() }
+    if entry >= 4 { return usage() }
+    run(.Sleeping { config: config_of(entries()[entry]), parts: parts_of(scenario, part_ns) })
+}
+
+priv fn serve_cpu_command(a: [str]) -> u8 needs {
+    std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs
+} {
+    let entry = entry_named(a[2]) ?? { return usage() }
+    let trouble = Trouble.parse(a[3]) ?? { return usage() }
+    let part_ns = part_of(a[4]) ?? { return usage() }
+    run(.Busy { config: config_of(entry), path: a[1].clone(), trouble, part_ns })
+}
+
+/// Runs a server, and prints its port once it is ready. Returns the exit status.
+priv fn run(plan: Plan) -> u8 needs {
+    std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs
+} {
     let ready: std.sync.Channel<u16> = std.sync.Channel.new(1)
     let good = scope {
         let server = fork {
-            let ran = try serve(config_of(entries()[entry]), parts_of(scenario, part_ms * demo.MS), ready)
+            let ran = match plan {
+                .Sleeping { config, parts } => try serve(config, parts, ready)
+                .Busy { config, path, trouble, part_ns } =>
+                    try serve_shop(config, path, trouble, part_ns, ROWS, ready)
+            }
             ready.close()
             ran
         }
@@ -84,25 +121,36 @@ priv fn serve_command(a: [str]) -> u8 needs {
     if good { 0 } else { 1 }
 }
 
+priv fn fill_command(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    fill(path, ROWS) catch { e => { std.sys.Stdio.eprintln("error: ${bsqlite.error_text(e)}"); return 1 } }
+    0
+}
+
+/// Prints a line that looks like the others: `speed SETTING NAME SEED QUERIES 0 0 0 0`.
+priv fn speed_command(a: [str]) -> u8 needs { std.tasks.Tasks, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let n = speed(a[1]) catch { e => { std.sys.Stdio.eprintln("error: ${bsqlite.error_text(e)}"); return 1 } }
+    print("speed ${a[2]} ${a[3]} ${a[4]} $n 0 0 0 0\n")
+}
+
 priv fn drive_command(a: [str]) -> u8 needs {
     std.tasks.Tasks, std.sys.Net, std.sys.Clock, std.sys.Stdio
 } {
     let port = number(a[1]) ?? { return usage() }
-    let entry = number(a[2]) ?? { return usage() }
-    let part_ms = number(a[4]) ?? { return usage() }
+    let part_ns = part_of(a[4]) ?? { return usage() }
     let load = number(a[5]) ?? { return usage() }
     let seed = number(a[6]) ?? { return usage() }
-    if port > 65_535 || part_ms == 0 || part_ms > 600_000 || load == 0 || load > 100_000 { return usage() }
-    let part_ns = part_ms * demo.MS
+    if port > 65_535 || load == 0 || load > 100_000 { return usage() }
+    // The script that takes the server's cores away waits for this line.
+    let say = a[3] == "cores"
     let traffic = traffic_of(load, seed, part_ns)
-    let run = drive(port.to_u16(), traffic, part_ns, CALLERS) catch {
+    let run = drive(port.to_u16(), traffic, part_ns, CALLERS, say) catch {
         std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("error: ${kind.message()}"); return 1 }
     }
     let _ = call(port.to_u16(), "/stop") catch {
         std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("error: ${kind.message()}"); return 1 }
     }
-    let text = lines("real", a[3], entry, seed, run.parts)
-    text.push("check ${a[3]} $entry $seed ${run.behind} ${run.broken} ${traffic.len()} 0 0\n")
+    let text = lines("real", a[3], a[2], seed, run.parts)
+    text.push("check ${a[3]} ${a[2]} $seed ${run.behind} ${run.broken} ${traffic.len()} 0 0\n")
     print(text)
 }
 
@@ -117,7 +165,7 @@ priv fn sim_command(a: [str]) -> u8 needs { std.sys.Stdio } {
     let seen = simulated(entries()[entry], scenario, traffic_of(load, seed, part_ns), part_ns) catch {
         _ => { std.sys.Stdio.eprintln("error: bad limiter config"); return 1 }
     }
-    print(lines("sim", a[2], entry, seed, seen))
+    print(lines("sim", a[2], a[1], seed, seen))
 }
 
 priv fn print(text: str) -> u8 needs { std.sys.Stdio } {
@@ -127,6 +175,7 @@ priv fn print(text: str) -> u8 needs { std.sys.Stdio } {
 
 priv fn usage() -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln(USAGE)
+    std.sys.Stdio.eprintln(USAGE_CPU)
     2
 }
 
@@ -135,11 +184,18 @@ pub fn main() -> u8 {
         let a = std.os.args()
         if a.len() == 4 && a[0] == "serve" { return serve_command(a) }
         if a.len() == 7 && a[0] == "drive" { return drive_command(a) }
+        if a.len() == 5 && a[0] == "serve-cpu" { return serve_cpu_command(a) }
+        if a.len() == 5 && a[0] == "speed" { return speed_command(a) }
+        if a.len() == 2 && a[0] == "fill" { return fill_command(a[1]) }
         if a.len() == 6 && a[0] == "sim" { return sim_command(a) }
-        if (a.len() == 1 && a[0] == "report") || (a.len() == 2 && a[0] == "recovery") {
+        let alone = a.len() == 1 && (a[0] == "report" || a[0] == "cpu" || a[0] == "alarms")
+        if alone || (a.len() == 2 && a[0] == "recovery") {
             let input = std.sys.Stdio.read_all_bytes(16_000_000) catch { std.sys.IoError { .. } => return 1 }
             let text = std.bytes.Bytes.into_str_lossy(move input)
-            match (if a.len() == 1 { report(text) } else { recovery(text, number(a[1]) ?? 0) }) {
+            let made = if a[0] == "report" { report(text) } else if a[0] == "cpu" { cpu_report(text) }
+                else if a[0] == "alarms" { alarm_report(text) }
+                else { recovery(text, number(a[1]) ?? 0) }
+            match made {
                 .Some(text) => return print(text)
                 .None => { std.sys.Stdio.eprintln("error: the counts are malformed or incomplete"); return 1 }
             }

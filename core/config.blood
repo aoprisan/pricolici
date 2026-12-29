@@ -106,8 +106,9 @@ pub struct Threshold {
 /// overload and pressure, or 1000000 for latency.
 @derive(Eq, Show)
 pub struct ModeConfig {
-    /// The pressure tells an overload from a burst in a busy but healthy service.
-    pub enter_degraded: Threshold = Threshold { overload: 50, latency: 2000, pressure: 300 },
+    /// The pressure tells an overload from a burst in a busy but healthy service. So does the level of
+    /// overloads: in a window of 40 results, a healthy service can have a few timeouts.
+    pub enter_degraded: Threshold = Threshold { overload: 200, latency: 2000, pressure: 300 },
     /// At least 1 for overload and pressure, and 1100 for latency, or a healthy service might never get there.
     pub leave_degraded: Threshold = Threshold { overload: 10, latency: 1500, pressure: 10 },
     pub enter_shedding: Threshold = Threshold { overload: 300, latency: 4000, pressure: 300 },

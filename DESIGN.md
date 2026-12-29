@@ -248,7 +248,7 @@ Weak evidence is left out:
 |---|---|---|
 | `SE` | O or R is at or above its enter-Shedding threshold | O 300, R 4000, P 300 |
 | `SL` | O and R are both below their leave-Shedding thresholds | O 100, R 2500, P 100 |
-| `DE` | O or R is at or above its enter-Degraded threshold | O 50, R 2000, P 300 |
+| `DE` | O or R is at or above its enter-Degraded threshold | O 200, R 2000, P 300 |
 | `DL` | O and R are both below their leave-Degraded thresholds | O 10, R 1500, P 10 |
 
 `Limiter.new` requires each leave threshold to be below its enter threshold, `DE` below `SE` (P may be
@@ -559,8 +559,9 @@ What it doesn't do:
   gets 2.2 points less, though only as a tie over the seeds. At 1350 it gets up to 4.4 points more.
 - **AIMD and Fixed 100 had no criteria.** AIMD gains up to 2.4 points and Critical loses up to 1.0. Fixed 100
   loses up to 1.4 points at 1100 requests/s.
-- **A backend that is slow but refuses less than 30%** doesn't end Normal until 5% of its results are overloads.
-  A lower `enter_degraded.pressure` makes it act sooner, and costs a busy service more.
+- **A backend that is slow but refuses less than 30%** doesn't end Normal until 5% of its results are
+  overloads (since "False alarms", 20%). A lower `enter_degraded.pressure` makes it act sooner, and costs a
+  busy service more.
 
 Not simulated: retries, callers that use Degraded to send cheaper requests, and several limiters in front of
 one backend.
@@ -619,6 +620,167 @@ with them (+1.9 and +2.4, on 10 and 7 of 10 seeds). The simulator says the same 
 
 What this can't show: work that needs CPU, a network with delays or losses, or more than one server. Backend
 workers sleep, and callers and server share one machine.
+
+### A backend that needs the processor
+
+Sleeping workers leave out what a busy server is mostly about: threads that compete for the processor. So
+`real/` also has a backend that does real work. This plan was committed before the runs that judge it.
+
+- **Work:** each request reads a range of rows from a SQLite database of 500,000 orders, with Blood's
+  `bsqlite`, on the thread that handles it. The average query reads 12,000 rows, which takes about 3 ms of
+  one core, and the sizes vary as in the simulator.
+- **No queue and no workers.** Only the limiter decides how many queries run at once. They all share the
+  processor with the HTTP server and with the refusals.
+- **Nothing is cancelled.** A query whose caller gave up runs to its end, and its work is wasted.
+- **Trouble:** queries read three times as many rows, as when an index is lost, or the server loses two of
+  its three cores, as when a neighbour or a quota takes them.
+- **Callers** have the fourth core. Only one server runs at a time, and the limiters take turns in random order.
+- **Load:** 400 requests/s, for 10 s healthy, 10 s in trouble and 10 s healthy again.
+- **Limiters:** Fixed at 20 and Gradient, each with and without modes. Also without modes, Fixed at 6, which is
+  twice the cores, and Fixed at 100, which is far too high.
+
+**This machine's speed isn't steady.** It is a virtual machine, and the same queries on three idle cores ran
+at 420 to 1030 a second, for spells of seconds to minutes, without any stolen time showing. Practice runs at
+800 and 600 requests/s therefore overloaded a "healthy" server at times, which is why the load is 400. The
+speed is measured for a second just before each run, and reported.
+
+**The question is whether the claims from the sleeping backend carry over,** so the first three are the
+same, with the same limits. The fourth is new:
+
+1. **Modes protect Critical during trouble:** at least 10 points more, on at least 9 of 10 seeds, four times.
+2. **Modes cost good answers overall,** with Fixed at 20: fewer on at least 9 of 10 seeds, twice.
+3. **Modes cost a healthy service little:** at most 1.0 points before the trouble, with Gradient.
+4. **A sensible limit helps during trouble:** without modes, Fixed at 20 gives at least 10 points more good
+   answers than Fixed at 100, on at least 9 of 10 seeds, twice.
+
+Seeds 941 to 950 haven't been run. The runs don't count if more than 1 request in 1000 is sent over 5 ms
+late or gets no answer. This rule leaves out Fixed at 100, which can use up every connection: its late requests
+still count as due on time, and a real crowd of callers would only be harder on it.
+
+The practice runs, on seeds 801 to 805, suggest that claims 2 and 3 may well fail here.
+
+**The result: claims 1 and 4 hold. Claims 2 and 3 don't.** The tables are in
+[RESULTS-real-cpu.md](RESULTS-real-cpu.md). The runs count: 19 of 1,197,510 requests were late or unanswered.
+
+- **Modes protect Critical** by 30 to 65 points during the trouble, on all ten seeds each time.
+- **Fixed at 20 is far better than 100** during the trouble, by 18 and 28 points.
+- **What modes cost Fixed at 20 overall isn't clear:** 0.7 and 2.2 points, on 5 and 8 of 10 seeds. They gain 12
+  and 9 points during the trouble, since refusing early wastes less work, and lose more than that outside it.
+- **Modes cost a healthy Gradient 6.0 points,** not 1.0. Before the trouble, Low got 77.5% good answers with
+  modes and 97.3% without. Fixed at 20 loses 5.3 points in the same way.
+
+**Why a healthy service pays.** Eight more runs, on seeds 821 to 828 with 40 s of the healthy part, logged
+the mode every 20 ms ([real/cpu-modes.txt](real/cpu-modes.txt): limiter, seed, seconds, mode, limit, in
+flight, recent and baseline latency in ms). That took a copy of the server whose `/out` also gave the mode.
+The limiter left Normal 28 times, 5 of them straight to Shedding, and spent 44% of the time outside it. It
+happened all through the runs, so it isn't a cold start. Latency was high each time, in 24 of the 28 at
+least three times the baseline, and the mode then lasted 5 s or more.
+
+"False alarms" below finds the cause, and changes the limiter.
+
+**Not among the claims,** and so weaker evidence:
+
+- Gradient without modes gave the most good answers in both kinds of trouble: 6.2 and 2.9 points more than Fixed
+  at 20 without modes, on 10 and 9 of 10 seeds. With the sleeping backend the gaps were 0.5 and 1.5.
+- Twice the cores was too low a limit for a healthy service: Fixed at 6 answered 7 to 9 points fewer than 20. It
+  did better during the trouble, by 21 and 6 points. The simulator's rule of twice the workers doesn't carry
+  over to cores.
+
+What this can't show: more than one server, a network with delays, work that waits as well as computes, or a
+machine with a steady speed. Ten seconds healthy is also short next to a stay of 5 s in a mode, though in
+the 40 s runs the limiter kept leaving Normal.
+
+### False alarms
+
+**The cause is timeouts, not slow answers.** The guess was that latency trips the limiter while it refuses
+requests. A log of every window says otherwise ([real/cpu-windows.txt](real/cpu-windows.txt), seeds 830 to
+833: limiter, trouble, seed, seconds, results, overloads, refused, R and the mode after it). All 11 times
+that a healthy service left Normal there, at least 5% of a window's results were overloads, and latency
+under pressure played no part. A window holds about 40 results, so two timeouts are enough.
+
+**Where the timeouts come from.** Mostly larger queries, two to eight times the average, in bursts of a few
+hundred ms. While 20 queries share three cores, each takes about seven times as long as alone, and an
+average one already takes 5 to 7 ms. The simulator now has such a backend: cores that share everything
+admitted. It shows the same fault at a steady speed, so it isn't the machine's doing. With 6 ms a query and
+400 requests/s, a healthy Fixed 20 gets 99.4% good answers without modes and 94.2% with them. With 3 ms a
+query there is no fault, even at 85% load: then a burst is over long before the deadline.
+
+**What tells it from trouble** is how many time out. This is Fixed 20 without modes, from the same log:
+
+| O at least | Healthy windows, of 971 | With one core left | With queries three times as long |
+|---|---|---|---|
+| 50 | 25 | 99% | 100% |
+| 100 | 9 | 98% | 98% |
+| 150 | 2 | 91% | 96% |
+| 200 | 0 | 83% | 91% |
+
+**The change:** `enter_degraded.overload` is now 200 (*provisional*), not 50. Real trouble still gets there
+within a window or two. In the simulator 50, 100, 150, 200 and 250 were compared on seeds that had been run
+before. 200 did about as well as 250 for a healthy service, and better than 150.
+
+What those runs showed to expect:
+
+- Gradient still pays about 5 points at 90% load on shared cores. So something else ends Normal there too.
+- Fixed at 100, far too high, loses up to 6 points of good answers at full load on shared cores, and 12
+  before the trouble at 1200 requests/s in front of a queue. The false alarms had protected it from itself.
+
+**How it is judged in the simulator.** `just alarms` compares the versions before and after on seeds 701 to
+720: the backend with a queue at 620, 780, 920 and 1150 requests/s, and the one with shared cores, which can
+do 500, at 360, 410, 460 and 540. The criteria are those of the earlier fixes, for each backend:
+
+1. Before the trouble, at 780 and 920, and at 360 and 410 on shared cores, Gradient with modes is at most 1
+   point below Gradient without.
+2. Fixed 20 and Gradient each lose good answers in at most one setting of eight, over the whole run.
+3. Critical's good answers fall by at most 2 points in any setting, for Fixed 20 and for Gradient.
+
+The first may well fail at 410, since at 400 the gap was 1.4 on the old seeds.
+
+**How it is judged on the real server.** `just real-alarms` runs both versions, on seeds 951 to 960, with
+queries that take three times as long as the trouble. The claims, for Fixed 20 and for Gradient:
+
+1. A healthy service gets more good answers: at least 2.0 points before the trouble, on at least 9 of 10 seeds.
+2. Modes cost a healthy service little: at most 1.0 points before the trouble.
+3. Critical stays protected: at most 3.0 points fewer good answers during the trouble.
+
+The runs count if at most 1 request in 1000 is late or unanswered. None of these seeds had been run when
+this was committed.
+
+**The result in the simulator: 11 of 12 criteria are met.** All numbers are in
+[RESULTS-alarms.md](RESULTS-alarms.md).
+
+- **Not met:** on shared cores at 410 requests/s, Gradient with modes is still 1.6 points below Gradient
+  without. It was 5.3.
+- Fixed 20 gains good answers in all eight settings on shared cores, by 0.8 to 3.7 points. Neither it nor
+  Gradient loses any, on either backend.
+- Critical falls by 1.9 points at worst, just inside the limit: Gradient in front of a queue.
+
+**The result on the real server: it helps, but 4 of the 6 checks fail.** All numbers are in
+[RESULTS-real-alarms.md](RESULTS-real-alarms.md). The runs count: 24 of 720,354 requests were late or
+unanswered.
+
+1. **Not met.** Before the trouble Fixed 20 gains 5.5 points, but on 8 of 10 seeds, not 9. Gradient gains
+   1.1, on 6.
+2. **Not met.** Modes still cost a healthy Fixed 20 2.5 points and Gradient 6.0.
+3. **Met.** Critical loses 0.1 and 1.3 points during the trouble.
+
+The machine was slower than for the last experiment, 496 queries a second instead of 603, so the load was
+about 80% of what it could do, and more in slow spells. That is where the simulator shows Gradient still
+paying.
+
+**What is left is the other signal.** With the old seeds and shared cores at 450 requests/s, Gradient got
+91.6% good answers before the trouble with modes, and 96.7% without. When latency under pressure could no
+longer end Normal, it got 96.4%. So that rule causes the remaining false alarms, at least there. Raising the
+level of overloads further changes nothing. Dropping the rule is not done here: Critical paid for it in
+those runs, by up to 1.1 points, and it hasn't been judged.
+
+**Why the change stays, though most checks on the real server fail:** in the judged runs neither main
+limiter lost good answers in any setting, good answers rise on shared cores in both the simulator and the
+server, and Critical keeps nearly all its protection. What it costs:
+
+- **Critical, when a queued backend slows down.** In [RESULTS.md](RESULTS.md), where service time triples,
+  Gradient gives Critical 2.5 to 4.3 points less during the trouble than before, and AIMD 1.9 to 3.3. Over
+  the whole run that is within criterion 3. A lower `enter_degraded.overload` undoes it.
+- **A limit that is far too high.** Fixed at 100 loses up to 7.0 points of good answers when overloaded.
 
 ## A slow recovery
 

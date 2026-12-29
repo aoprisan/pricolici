@@ -29,13 +29,15 @@ An adaptive concurrency limiter library for Blood. Read DESIGN.md before changin
   and demo in `demo/`. The pin stays in `workspace.blood`:
   0.0.25 refuses `toolchain` in a member's manifest.
 - `just results` rewrites RESULTS.md. Run it after any change to the core that could alter decisions, and
-  commit whatever it says. `just judge`, `just split`, `just healthy`, `just pressure`, `just recovery` and
-  `just after` compare fixed commits, so they only change with `demo/`. `just split-control` fails once the
-  core decides differently from what they judged.
+  commit whatever it says. `just judge`, `just split`, `just healthy`, `just pressure`, `just recovery`,
+  `just after` and `just alarms` compare fixed commits, so they only change with `demo/`. `just
+  split-control` fails once the core decides differently from what they judged.
 - `real/` runs the experiment with a real HTTP server. `just real`, `just real-recovery` and `just
   real-after` take 5 minutes each on an idle machine and give other numbers each time, so don't run them
   again to get better ones. If you do rerun one, commit what it says. `just real-check` checks their results
   against the counts kept in `real/`.
+- `just real-cpu` does the same with queries that need the processor. It takes 70 minutes on 4 idle cores,
+  and `just real-alarms` 35.
 - `examples/` has a program for each package. `just examples` installs them from a Git copy with the
   manifests in README.md, and catches what a workspace lets through, such as a missing capability. For a
   release, change the version in every `package.blood`, those manifests and CHANGELOG.md. Only the owner

@@ -31,8 +31,8 @@ test "the transition table, row by row" {
 
 test "each threshold is exact, for both signals" {
     let c = ModeConfig {}
-    assert next_mode(.Normal, true, true, sees(49, 1999), c) == .Normal
-    assert next_mode(.Normal, true, true, sees(50, 1000), c) == .Degraded
+    assert next_mode(.Normal, true, true, sees(199, 1999), c) == .Normal
+    assert next_mode(.Normal, true, true, sees(200, 1000), c) == .Degraded
     assert next_mode(.Normal, true, true, sees(0, 2000), c) == .Degraded
     assert next_mode(.Normal, true, true, sees(0, 3999), c) == .Degraded
     assert next_mode(.Normal, true, true, sees(0, 4000), c) == .Shedding
@@ -54,7 +54,7 @@ test "latency counts only while requests fail or are refused" {
     assert next_mode(.Normal, true, true, Signals { latency: .Some(2000), ..slow(300) }, c) == .Degraded
     assert next_mode(.Degraded, true, true, slow(299), c) == .Degraded
     // Overloads need no pressure.
-    assert next_mode(.Normal, true, true, Signals { pressure: 50, ..sees(50, 1000) }, c) == .Degraded
+    assert next_mode(.Normal, true, true, Signals { pressure: 200, ..sees(200, 1000) }, c) == .Degraded
     // The level is the caller's choice.
     let eager = ModeConfig { enter_degraded: Threshold { overload: 50, latency: 2000, pressure: 50 } }
     assert next_mode(.Normal, true, true, slow(49), eager) == .Normal
@@ -329,15 +329,26 @@ test "load hovering around a threshold enters Degraded once and stays there" {
     let now: u64 = 0
     let changes: u64 = 0
     let mode = l.mode()
-    // 2 of 40 is exactly 5%, which enters Degraded, and 1 of 40 is 2.5%, which doesn't. Both are too
-    // much to leave.
+    // 8 of 40 is exactly 20%, which enters Degraded, and 7 of 40 is 17.5%, which doesn't. Both are too much to
+    // leave.
     for i in 0..1000 {
-        now = mixed(mut l, now, 40, 1 + i % 2)
+        now = mixed(mut l, now, 40, 7 + i % 2)
         if l.mode() != mode { changes += 1 }
         mode = l.mode()
     }
     assert mode == .Degraded
     assert changes == 1
+    close_early(move l)
+}
+
+test "a few timeouts in a busy window don't end Normal" {
+    // A healthy service whose requests share cores had windows like these: DESIGN.md, "False alarms".
+    let l = Limiter.new(modal(.Fixed))?
+    let now: u64 = 0
+    for i in 0..1000 {
+        now = mixed(mut l, now, 40, i % 8)
+        assert l.mode() == .Normal
+    }
     close_early(move l)
 }
 
@@ -377,7 +388,7 @@ test "Degraded lasts its own time after Shedding, and the usual time otherwise" 
         assert l.mode() == .Normal
         assert took >= recovery * MS && took < (recovery + 3) * MS
         // Now from Normal, so nothing is being recovered from.
-        let entered = mixed(mut l, normal, 40, 4)
+        let entered = mixed(mut l, normal, 40, 8)
         assert l.mode() == .Degraded
         let (_, took) = leave_mode(mut l, entered)
         assert l.mode() == .Normal
@@ -434,7 +445,7 @@ test "at its narrowest, Shedding admits critical work up to the limit, and two o
 
 test "Degraded leaves Low its floor and nothing more" {
     let l = Limiter.new(modal(.Fixed))?
-    let now = mixed(mut l, 0, 40, 4)
+    let now = mixed(mut l, 0, 40, 8)
     assert l.mode() == .Degraded
     let floor = floor_of(40, Shares {}, .Low)
     let low = Vec.new_linear<Permit>()

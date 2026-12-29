@@ -23,24 +23,54 @@ test "arrivals and work have the right means and spread" {
     assert n > 89_000 && n < 91_000
 }
 
-test "waiting agrees with queueing theory" {
-    // M/M/10 at 70% load. By the Erlang C formula 22.17% of requests wait, 0.739 ms on average over all
-    // requests, so the mean time in the backend is 10.739 ms. Almost nobody reaches the deadline.
+/// The mean time in a backend that is far from its limits, in microseconds.
+priv fn mean_time(shared: bool) -> u64 fails { pricolici.ConfigError } {
     let total: u64 = 0
     let count: u64 = 0
     let shed: u64 = 0
     for seed in 1..6 {
-        let parts = [Part { length_ns: 200_000 * MS, workers: 10, mean_ns: 10 * MS }]
+        let parts = [Part { length_ns: 200_000 * MS, workers: 10, mean_ns: 10 * MS, shared }]
         for s in simulate(open(100_000), arrivals(seed, 700, 200_000 * MS), parts, 100_000, 200_000 * MS)? {
             for i in 0..s.waits.len() { total += s.waits[i] * i }
             count += sum(s.waits)
             shed += sum(s.shed)
         }
     }
-    assert shed == 0
+    if shed > 0 { return 0 }
     // Waits are rounded down to tenths, so add half of one.
-    let mean_us = (total * 100 + count * 50) / count
+    (total * 100 + count * 50) / count
+}
+
+test "waiting agrees with queueing theory" {
+    // M/M/10 at 70% load. By the Erlang C formula 22.17% of requests wait, 0.739 ms on average over all
+    // requests, so the mean time in the backend is 10.739 ms. Almost nobody reaches the deadline.
+    let mean_us = mean_time(false)?
     assert mean_us > 10_520 && mean_us < 10_960
+}
+
+test "sharing the cores takes as long as queueing for them, on average" {
+    // With exponential work, both finish work at the same rate for any amount of it, so as much is there on
+    // average. By Little's law the mean time is then the same too.
+    let mean_us = mean_time(true)?
+    assert mean_us > 10_520 && mean_us < 10_960
+}
+
+/// Two requests that need 10 ms each. The second arrives after 4 ms.
+priv fn play_two(shared: bool, workers: u64) -> Slice fails { pricolici.ConfigError } {
+    let one = Arrival { at_ns: 0, priority: .Normal, work: ONE }
+    let part = Part { length_ns: 1_000 * MS, workers, mean_ns: 10 * MS, shared }
+    let s = Slice.new()
+    for x in simulate(open(100), [one, Arrival { at_ns: 4 * MS, ..one }], [part], 100, 1_000 * MS)? { s.add(x) }
+    s
+}
+
+test "work that shares a core slows the rest down" {
+    // On one core, the first is done after 16 ms, and the second 4 ms later, which is also 16 ms after it came.
+    assert play_two(true, 1)?.waits[160] == 2
+    // In a queue the first isn't disturbed.
+    let queued = play_two(false, 1)?
+    assert queued.waits[100] == 1 && queued.waits[160] == 1
+    assert play_two(true, 2)?.waits[100] == 2
 }
 
 test "every request ends in exactly one way" {

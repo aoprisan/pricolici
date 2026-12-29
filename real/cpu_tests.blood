@@ -1,0 +1,159 @@
+namespace real
+
+test "a query stays inside the table, whatever the work" {
+    for rows in [1u64, 20_000, ROWS] {
+        for work in [0u64, 1, demo.ONE, 50 * demo.ONE, std.u64.MAX] {
+            for times in [1u64, 3] {
+                let (first, last) = range_of(work, times, rows)
+                assert first >= 1 && first <= last && last <= rows
+            }
+        }
+    }
+    let (first, last) = range_of(demo.ONE, 1, ROWS)
+    assert last - first + 1 == MEAN_ROWS
+    let (first, last) = range_of(demo.ONE, 3, ROWS)
+    assert last - first + 1 == 3 * MEAN_ROWS
+}
+
+test "a limiter has a name, and other names mean nothing" {
+    assert entry_named("fixed-20-modes") == .Some(demo.FIXED)
+    assert entry_named("gradient-20-modes") == .Some(demo.GRADIENT)
+    assert entry_named("fixed-6-plain") == .Some(demo.Entry { method: .Fixed, limit: 6, modes: false })
+    for bad in [
+        "", "fixed", "fixed-20", "fixed-3-plain", "fixed-101-plain", "aimd-20-plain", "fixed-20-x",
+        "fixed-20-plain-1",
+    ] {
+        assert entry_named(bad) is .None
+    }
+    for name in CPU_NAMES { assert entry_named(name) is .Some(_) }
+}
+
+/// Runs a server on a database of 20,000 rows, which is told that there are `rows`.
+priv fn play_shop(rows: u64) -> Option<Run> needs {
+    std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env
+} fails { std.sys.IoError, bsqlite.Error } {
+    let dir = std.test.TempDir.new()?
+    defer std.test.TempDir.close_quiet(move dir)
+    let path = dir.join("shop.db")?
+    fill(path, 20_000)?
+    let part_ns = 300 * demo.MS
+    let traffic = traffic_of(100, 1, part_ns)
+    let ready: std.sync.Channel<u16> = std.sync.Channel.new(1)
+    let plain = config_of(demo.Entry { modes: false, ..demo.FIXED })
+    let run = scope {
+        let server = fork { (try serve_shop(plain, path, .Queries, part_ns, rows, ready)) is .Ok(_) }
+        let port: u16 = match (ready.recv_timeout(10_000 * demo.MS)) { .Ok(p) => p, .Err(_) => 0 }
+        let run: Option<Run> = try drive(port, traffic, part_ns, 40, false)
+        let _ = try call(port, "/stop")
+        if std.tasks.Task.join_ok(move server) { run } else { .None }
+    }
+    std.sync.Channel.release(move ready)
+    run
+}
+
+test "the server answers from the database, and a wrong answer counts as none" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        if http.WorkerPool.max_workers() < 160 { return }
+        let run = play_shop(20_000)? ?? { assert false; return }
+        assert run.broken == 0
+        let good: u64 = 0
+        for p in run.parts { good += demo.sum(p.good) }
+        assert good > 0
+        // Most of these queries look for rows that aren't there.
+        let run = play_shop(1_000_000)? ?? { assert false; return }
+        assert run.broken > 0
+    }
+}
+
+/// Lines for every run. `good` says how many of 100 requests are good.
+priv fn cpu_sample(good: (u64, u64, u64, u64) -> u64, late: u64) -> str {
+    sample_of(good, late, ["queries", "cores"], CPU_NAMES, CPU_SEED)
+}
+
+priv fn sample_of(
+    good: (u64, u64, u64, u64) -> u64, late: u64, settings: [str], names: [str], first: u64,
+) -> str {
+    let out = ""
+    for setting in settings {
+        for e in 0..6 {
+            for seed in first..first + RUNS {
+                let run = "$setting ${names[e]} $seed"
+                out.push("speed $run ${900 + e} 0 0 0 0\n")
+                for part in 0..3 {
+                    for rank in 0..4 { out.push("real $run $part $rank 100 ${good(e, seed, part, rank)} 0\n") }
+                }
+                out.push("check $run ${if names[e] == CPU_NAMES[HIGH] { 500 } else { late }} 0 1000 0 0\n")
+            }
+        }
+    }
+    out
+}
+
+test "the report on the processor finds each claim that holds and each that doesn't" {
+    let good = cpu_sample({ e, _, part, rank =>
+        if e == HIGH && part == 1 { 40 }
+        else if part == 1 && (e == 0 || e == 2) { if rank == 0 { 60 } else { 44 } }
+        else { 50 }
+    }, 1)
+    let text = cpu_report(good) ?? ""
+    assert text.contains("late or never answered: 100 of 100000. The runs count.")
+    assert text.contains("every connection: 10000 of 20000.")
+    assert text.contains("do 900 to 905 queries a second, 902 on average.")
+    assert text.contains("| Queries, Fixed 20 | 10.0 points more, on 10 of 10 seeds | holds |")
+    assert text.contains("| Cores, Gradient | 10.0 points more, on 10 of 10 seeds | holds |")
+    assert text.contains("| Cores, Fixed 20 | 0.7 points fewer, on 10 of 10 seeds | holds |")
+    assert text.contains("Gradient | 0.0 points fewer | holds |")
+    assert text.contains("against 100, no modes | 10.0 points more, on 10 of 10 seeds | holds |")
+    assert !text.contains("doesn't")
+
+    // More requests of High priority don't change what Critical got.
+    let high = "real queries fixed-20-modes ${CPU_SEED} 1 1"
+    let text = cpu_report(good.replace("$high 100 ", "$high 900 ")) ?? ""
+    assert text.contains("| Queries, Fixed 20 | 10.0 points more, on 10 of 10 seeds | holds |")
+
+    let bad = cpu_report(cpu_sample({ e, seed, part, rank =>
+        if part == 1 && rank == 0 && e == 2 { if seed < CPU_SEED + 2 { 40 } else { 90 } }
+        else if part == 0 && e == 2 { 44 }
+        else if part == 1 && e == HIGH { 41 }
+        else { 50 }
+    }, 2)) ?? ""
+    assert bad.contains("**Too many: these runs don't count.**")
+    assert bad.contains("| Queries, Gradient | 30.0 points more, on 8 of 10 seeds | **doesn't hold** |")
+    assert bad.contains("| Queries, Fixed 20 | 0.0 points more, on 0 of 10 seeds | **doesn't hold** |")
+    assert bad.contains("| Queries, Fixed 20 | 0.0 points fewer, on 0 of 10 seeds | **doesn't hold** |")
+    assert bad.contains("Gradient | 6.0 points fewer | **doesn't hold** |")
+    assert bad.contains("no modes | 9.0 points more, on 10 of 10 seeds | **doesn't hold** |")
+
+    assert cpu_report("") is .None
+    assert cpu_report("$good$good") is .None
+    assert cpu_report("${good}real cores fixed-6-plain ${CPU_SEED} 0 0 100 50 0\n") is .None
+    assert cpu_report(good.replace("speed cores fixed-6-plain ${CPU_SEED} 904 0 0 0 0\n", "")) is .None
+    assert cpu_report(good.replace("real cores fixed-6-plain ${CPU_SEED} 0 0 100 50 0\n", "")) is .None
+}
+
+test "the report on false alarms finds each claim that holds and each that doesn't" {
+    let text = alarm_report(sample_of({ e, _, part, rank =>
+        if part == 0 { if e == 0 || e == 3 { 77 } else if e == 1 || e == 4 { 79 } else { 80 } }
+        else if part == 1 && rank == 0 && (e == 1 || e == 4) { 57 }
+        else { 60 }
+    }, 1, ["queries"], ALARM_NAMES, ALARM_SEED)) ?? ""
+    assert text.contains("The runs count.")
+    for name in ["Fixed 20", "Gradient"] {
+        assert text.contains("answers | $name | 2.0 points more, on 10 of 10 seeds | holds |")
+        assert text.contains("little | $name | 1.0 points fewer than without | holds |")
+        assert text.contains("trouble | $name | 3.0 points fewer | holds |")
+    }
+    let bad = sample_of({ e, seed, part, rank =>
+        if part == 0 && e == 0 { if seed < ALARM_SEED + 2 { 90 } else { 50 } }
+        else if part == 0 && (e == 1 || e == 4) { 78 }
+        else if part == 1 && rank == 0 && (e == 1 || e == 4) { 56 }
+        else { 80 }
+    }, 1, ["queries"], ALARM_NAMES, ALARM_SEED)
+    let text = alarm_report(bad) ?? ""
+    assert text.contains("answers | Fixed 20 | 20.0 points more, on 8 of 10 seeds | **doesn't hold** |")
+    assert text.contains("answers | Gradient | -2.0 points more, on 0 of 10 seeds | **doesn't hold** |")
+    assert text.contains("little | Gradient | 2.0 points fewer than without | **doesn't hold** |")
+    assert text.contains("trouble | Fixed 20 | 24.0 points fewer | **doesn't hold** |")
+    assert alarm_report("$bad$bad") is .None
+    assert alarm_report(bad.replace("queries", "cores")) is .None
+}

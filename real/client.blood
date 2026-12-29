@@ -23,7 +23,7 @@ pub struct Run {
     pub parts: Vec<Seen>,
     /// Requests sent more than 5 ms after they were due.
     pub behind: u64,
-    /// Requests that got no answer at all.
+    /// Requests that got no answer, or a 500.
     pub broken: u64,
 }
 
@@ -96,6 +96,8 @@ priv fn caller(
         if early > 0 { std.sys.Clock.sleep(std.time.nanos(early)) }
         let sent_ns = std.sys.Clock.now()
         let reply = exchange(c, "/work?${a.priority.rank()}.${a.work}")?
+        // A backend that breaks is no measurement, so this counts as unanswered.
+        if reply.status == 500 { continue }
         let rank = a.priority.rank()
         run.with { mut r =>
             if sent_ns > due_ns + 5 * demo.MS { r.behind += 1 }
@@ -108,14 +110,16 @@ priv fn caller(
 }
 
 /// Sends all the traffic to the server at `port`, in three parts of `part_ns`, over `callers` connections.
-pub fn drive(port: u16, traffic: [demo.Arrival], part_ns: u64, callers: u64) -> Run needs {
-    std.tasks.Tasks, std.sys.Net, std.sys.Clock
+/// If `say`, prints "started" on stderr at the moment that the parts are counted from.
+pub fn drive(port: u16, traffic: [demo.Arrival], part_ns: u64, callers: u64, say: bool) -> Run needs {
+    std.tasks.Tasks, std.sys.Net, std.sys.Clock, std.sys.Stdio
 } fails { std.sys.IoError } {
     let seen: Vec<Seen> = [Seen.new(), Seen.new(), Seen.new()]
     let run = std.sync.Mutex.new(Run { parts: seen, behind: 0, broken: 0 })
     let next: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
     let started = try call(port, "/start")
     let begin_ns = std.sys.Clock.now() + LEAD_NS
+    if say { std.sys.Stdio.eprintln("started") }
     scope {
         let tasks = Vec.new_linear<std.tasks.Task<bool, std.tasks.NoError>>()
         for _ in 0..callers {
