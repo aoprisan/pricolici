@@ -100,6 +100,10 @@ pub fn play(e: Entry, traffic: [Arrival], parts: [Part]) -> Vec<Slice> fails { p
 pub const FRESH_SEED: u64 = 101
 pub const FRESH_LOADS: [u64; 4] = [450, 750, 1200, 2000]
 
+/// The seeds and loads that tell the two changes of modes apart. None had been run when they were chosen.
+pub const SPLIT_SEED: u64 = 201
+pub const SPLIT_LOADS: [u64; 4] = [400, 700, 850, 1800]
+
 /// The entries that the change can affect, and Gradient without modes to compare a healthy service with.
 pub fn judged() -> Vec<Entry> {
     [

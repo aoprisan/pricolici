@@ -60,3 +60,28 @@ test "judging needs a complete set of counts, from the same traffic" {
     assert judge("nonsense") is .None
     assert judge("$old${new.replace(" 100 60 ", " 101 60 ")}") is .None
 }
+
+test "splitting finds which change costs Critical" {
+    let text = ""
+    let versions = ["neither", "latency", "room", "both"]
+    for v in 0..4 {
+        // Latency gives more good answers, and room takes answers from Critical.
+        let good = if v == 1 || v == 3 { 600u64 } else { 500 }
+        let critical = if v >= 2 { 95u64 } else { 99 }
+        for s in ["slower", "fewer"] {
+            for load in SPLIT_LOADS {
+                for e in 0..judged().len() {
+                    for seed in 0..SEEDS {
+                        text.push("${versions[v]} $s $load $e $seed 1000 $good 100 $critical 400 390\n")
+                    }
+                }
+            }
+        }
+    }
+    let table = split(text) ?? ""
+    assert table.contains("| Only latency | +0.0: met | 8, 0; 8, 0: met | +0.0; +0.0: met |")
+    assert table.contains("| Only room | +0.0: met | 0, 0; 0, 0: **not met** | -4.0; -4.0: **not met** |")
+    assert table.contains("| Both | +0.0: met | 8, 0; 8, 0: met | -4.0; -4.0: **not met** |")
+    assert table.contains("| Fixed 20 | +0.0 | +0.0 | -4.0 | -4.0 |")
+    assert split(text.replace("both ", "new ")) is .None
+}

@@ -73,3 +73,61 @@ judge old="021729e":
     done; done; done | xargs -P "$(nproc)" -L 1 bash -c '"$0/$1" raw "$2" "$3" | sed "s/^/$1 /" > "$0/$1-$2-$3"' "$work"
     cat "$work"/old-* "$work"/new-* | "$work/new" judge > "$work/tables"
     cat demo/judge-head.md "$work/tables" > RESULTS-modes.md
+
+# The core of commit b20f3bb without one or both of its changes to the modes, built as DIR/NAME.
+[private]
+variant dir name undo_latency undo_room:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    src="{{dir}}/src-{{name}}"
+    mkdir "$src"
+    git archive b20f3bb core | tar x -C "$src"
+    # Replaces a line's text, and fails if it isn't there exactly once.
+    swap() {
+        [ "$(grep -cF -- "$2" "$src/core/$1")" = 1 ] || { echo "error: '$2' isn't in $1 once" >&2; exit 1; }
+        python3 -I -c 'import sys; p, a, b = sys.argv[1:]; s = open(p).read(); open(p, "w").write(s.replace(a, b))' \
+            "$src/core/$1" "$2" "$3"
+    }
+    if [ {{undo_latency}} = yes ]; then swap mode.blood ' && s.pressure >= t.overload' ''; fi
+    if [ {{undo_room}} = yes ]; then
+        swap limiter.blood 'l.room = next_room(l.room, limit, signals, c)' 'l.room = c.probe_slots'
+        swap limiter.blood 'l.room = std.num.max(limit / 2, probe_slots)' 'l.room = probe_slots'
+        swap limiter.blood 'min_dwell_ns, l.room >= limit, signals' 'min_dwell_ns, true, signals'
+    fi
+    cp -r demo "$src/"
+    pin=$(sed -n 's/^ *toolchain: \("[^"]*"\).*/\1/p' workspace.blood)
+    echo "Workspace { members: [\"core\", \"demo\"], toolchain: $pin }" > "$src/workspace.blood"
+    cd "$src/core" && blood pkg lock --offline > /dev/null
+    cd .. && blood build --release demo.main -o "{{dir}}/{{name}}"
+
+# Undoing both changes must give the modes of Phase 3 exactly, or `just split` compares the wrong things.
+split-control:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    just variant "$work" neither yes yes
+    mkdir "$work/old" && git archive 021729e core | tar x -C "$work/old"
+    cp -r demo "$work/src-neither/workspace.blood" "$work/old/"
+    (cd "$work/old/core" && blood pkg lock --offline > /dev/null && cd .. && blood build --release demo.main -o "$work/phase3")
+    for v in neither phase3; do for s in slower fewer; do for load in 450 750 1200 2000; do
+        echo "$v $s $load"
+    done; done; done | xargs -P "$(nproc)" -L 1 bash -c '"$0/$1" raw "$2" "$3" > "$0/$1-$2-$3"' "$work"
+    cat "$work"/neither-* > "$work/a" && cat "$work"/phase3-* > "$work/b"
+    cmp "$work/a" "$work/b" && echo "ok: $(wc -l < "$work/a") runs are identical"
+
+# Judges the two changes to the modes apart, on seeds of their own, and rewrites RESULTS-split.md.
+split:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    just variant "$work" neither yes yes
+    just variant "$work" latency no yes
+    just variant "$work" room yes no
+    just variant "$work" both no no
+    for v in neither latency room both; do for s in slower fewer; do for load in 400 700 850 1800; do
+        echo "$v $s $load"
+    done; done; done | xargs -P "$(nproc)" -L 1 bash -c '"$0/$1" raw "$2" "$3" | sed "s/^/$1 /" > "$0/$1-$2-$3"' "$work"
+    cat "$work"/{neither,latency,room,both}-* | "$work/both" split > "$work/tables"
+    cat demo/split-head.md "$work/tables" > RESULTS-split.md

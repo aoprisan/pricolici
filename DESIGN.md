@@ -420,6 +420,22 @@ this was committed. It succeeds if:
 The two changes were judged together, so this doesn't say which one helped or harmed. Nothing was altered
 after seeing it.
 
+### Telling the two changes apart
+
+`just split` runs all four combinations: neither change, each alone, and both. It uses seeds 201 to 220, and
+400, 700, 850 and 1800 requests/s, none of which had been run when this was committed. 850 is there because the
+fault with a healthy service showed at 900 but not at 750.
+
+- **Which change costs Critical its answers?** One that takes more than 2 points from Critical in some setting,
+  over the whole run, for Fixed 20 or Gradient, compared with neither. The table also shows each change added to
+  the other, since they may interact.
+- **Is one change better alone?** Each combination is held to the three criteria above, against neither, with
+  the first at 850 requests/s. If exactly one change alone meets all three, that is the one to propose.
+  Otherwise there is no winner.
+
+`just split-control` checks the method: with both changes undone, today's core must give exactly the results of
+Phase 3's, on the seeds of the previous comparison.
+
 Not simulated: retries, callers that use Degraded to send cheaper requests, and several limiters in front of
 one backend.
 

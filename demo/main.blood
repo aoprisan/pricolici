@@ -1,9 +1,9 @@
 /// `demo` shows one seed over time. `demo results slower|fewer LOAD` compares everything over 20 seeds.
-/// `demo raw slower|fewer LOAD` prints counts on fresh seeds, and `demo judge` reads those of two versions.
+/// `demo raw slower|fewer LOAD` prints counts on fresh seeds. `demo judge` reads those of the old and new
+/// modes, and `demo split` those of all four combinations of the two changes.
 namespace demo
 
-priv const USAGE: str = 
-    "usage: demo [SEED] | demo results|raw slower|fewer LOAD | demo judge"
+priv const USAGE: str = "usage: demo [SEED] | demo results|raw slower|fewer LOAD | demo judge|split"
 
 priv fn number(s: str) -> Option<u64> {
     let n: Option<u64> = try std.num.parse_u64(s)
@@ -23,7 +23,11 @@ pub fn answer(args: [str]) -> Option<str> fails { pricolici.ConfigError } {
     let load = number(args[2]) ?? { return .None }
     let known = false
     let raw = args[0] == "raw"
-    for x in (if raw { FRESH_LOADS } else { LOADS }) { known = known || x == load }
+    let split = false
+    for x in LOADS { known = known || (!raw && x == load) }
+    for x in FRESH_LOADS { known = known || (raw && x == load) }
+    for x in SPLIT_LOADS { split = split || (raw && x == load) }
+    known = known || split
     if !known { return .None }
     let scenario: Scenario = if args[1] == "slower" {
         .Slower
@@ -32,16 +36,17 @@ pub fn answer(args: [str]) -> Option<str> fails { pricolici.ConfigError } {
     } else {
         return .None
     }
-    .Some(if raw { counts(scenario, load)? } else { compare(scenario, load)? })
+    if raw { return .Some(counts(scenario, load, if split { SPLIT_SEED } else { FRESH_SEED })?) }
+    .Some(compare(scenario, load)?)
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
-        if args.len() == 1 && args[0] == "judge" {
+        if args.len() == 1 && (args[0] == "judge" || args[0] == "split") {
             let input = std.sys.Stdio.read_all_bytes(16_000_000) catch { std.sys.IoError { .. } => return 1 }
             let text = std.bytes.Bytes.into_str_lossy(move input)
-            match judge(text) {
+            match (if args[0] == "judge" { judge(text) } else { split(text) }) {
                 .Some(t) => {
                     std.sys.Stdio.write_out(t) catch { std.sys.IoError { .. } => return 1 }
                     return 0

@@ -12,11 +12,11 @@ priv struct Count {
     early_good: u64 = 0,
 }
 
-/// One line for each entry and fresh seed.
-pub fn counts(scenario: Scenario, load: u64) -> str fails { pricolici.ConfigError } {
+/// One line for each entry, and for each of 20 seeds from `first`.
+pub fn counts(scenario: Scenario, load: u64, first: u64) -> str fails { pricolici.ConfigError } {
     let name = if scenario == .Slower { "slower" } else { "fewer" }
     let out = ""
-    for seed in FRESH_SEED..FRESH_SEED + SEEDS {
+    for seed in first..first + SEEDS {
         let traffic = traffic_for(seed, load)
         let list = judged()
         for i in 0..list.len() {
@@ -33,36 +33,57 @@ pub fn counts(scenario: Scenario, load: u64) -> str fails { pricolici.ConfigErro
                 }
                 at += 1
             }
-            out.push("$name $load $i ${seed - FRESH_SEED} ${c.offered} ${c.good} ${c.critical}")
+            out.push("$name $load $i ${seed - first} ${c.offered} ${c.good} ${c.critical}")
             out.push(" ${c.critical_good} ${c.early} ${c.early_good}\n")
         }
     }
     out
 }
 
-/// Reads lines from [[counts]], each with `old` or `new` in front, and returns Markdown.
-pub fn judge(text: str) -> Option<str> {
-    let list = judged()
-    let settings = 2 * FRESH_LOADS.len()
-    let runs: Vec<Count> = Vec.filled(2 * settings * list.len() * SEEDS, Count {})
-    let seen: u64 = 0
+/// Reads lines from [[counts]], each with one of `names` in front. `None` unless there is exactly one for
+/// each name, setting, entry and seed, and every name had the same traffic.
+priv fn read(text: str, names: [str], loads: [u64; 4]) -> Option<Vec<Count>> {
+    let entries = judged().len()
+    let settings = 2 * loads.len()
+    let runs: Vec<Count> = Vec.filled(names.len() * settings * entries * SEEDS, Count {})
     for line in text.lines() {
         let word: Vec<str> = []
         for w in line.split(" ") { word.push(w.clone()) }
         if word.len() != 11 { return .None }
         let n: Vec<u64> = []
         for i in 2..11 { n.push(number(word[i]) ?? { return .None }) }
-        let load = FRESH_LOADS.len()
-        for i in 0..FRESH_LOADS.len() { if FRESH_LOADS[i] == n[0] { load = i } }
-        if load == FRESH_LOADS.len() || n[1] >= list.len() || n[2] >= SEEDS { return .None }
-        let setting = load + (if word[1] == "fewer" { FRESH_LOADS.len() } else { 0 })
-        let version: u64 = if word[0] == "new" { 1 } else { 0 }
-        runs[place(version, setting, n[1], n[2])] = Count {
+        let version = names.len()
+        for i in 0..names.len() { if names[i] == word[0] { version = i } }
+        let load = loads.len()
+        for i in 0..loads.len() { if loads[i] == n[0] { load = i } }
+        if version == names.len() || load == loads.len() || n[1] >= entries || n[2] >= SEEDS || n[3] == 0 {
+            return .None
+        }
+        let setting = load + (if word[1] == "fewer" { loads.len() } else { 0 })
+        let at = place(version, setting, n[1], n[2])
+        if runs[at].offered > 0 { return .None }
+        runs[at] = Count {
             offered: n[3], good: n[4], critical: n[5], critical_good: n[6], early: n[7], early_good: n[8],
         }
-        seen += 1
     }
-    if seen != runs.len() { return .None }
+    for i in 0..runs.len() {
+        let first = runs[i % (settings * entries * SEEDS)]
+        if runs[i].offered == 0 || runs[i].offered != first.offered || runs[i].critical != first.critical {
+            return .None
+        }
+    }
+    .Some(runs)
+}
+
+priv fn setting_name(loads: [u64; 4], setting: u64) -> str {
+    "${if setting < loads.len() { "Slower" } else { "Fewer" }}, ${loads[setting % loads.len()]}/s"
+}
+
+/// Compares the old modes with the new ones, as Markdown.
+pub fn judge(text: str) -> Option<str> {
+    let list = judged()
+    let settings = 2 * FRESH_LOADS.len()
+    let runs = read(text, ["old", "new"], FRESH_LOADS) ?? { return .None }
 
     let out = ""
     for e in 0..list.len() {
@@ -86,10 +107,7 @@ pub fn judge(text: str) -> Option<str> {
                 }
             }
             let a = all[0]
-            // Both versions must have had the same traffic.
-            if a.offered != all[1].offered || a.critical != all[1].critical { return .None }
-            let trouble = if setting < FRESH_LOADS.len() { "Slower" } else { "Fewer" }
-            out.push("| $trouble, ${FRESH_LOADS[setting % FRESH_LOADS.len()]}/s")
+            out.push("| ${setting_name(FRESH_LOADS, setting)}")
             out.push(" | ${percent(sum(good[0]), a.offered)} | ${percent(sum(good[1]), a.offered)}")
             out.push(" | ${verdict(good[1], good[0], a.offered)}")
             out.push(" | ${percent(sum(critical[0]), a.critical)} | ${percent(sum(critical[1]), a.critical)}")
@@ -102,5 +120,5 @@ pub fn judge(text: str) -> Option<str> {
 }
 
 priv fn place(version: u64, setting: u64, entry: u64, seed: u64) -> u64 {
-    ((version * 2 * FRESH_LOADS.len() + setting) * judged().len() + entry) * SEEDS + seed
+    ((version * 2 * LOADS.len() + setting) * judged().len() + entry) * SEEDS + seed
 }
