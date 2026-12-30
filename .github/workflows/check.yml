@@ -30,8 +30,8 @@ jobs:
       # installer alone would only compare a download with checksums from the same place.
       - name: Install Blood
         env:
-          INSTALLER_SHA256: 274a4dcb8b763c0f565110f77aa764f26b1d46dd071cbed569ecf195ede8adb3
-          ARCHIVE_SHA256: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
+          INSTALLER_SHA256: 29e42b571c5a519500dd65a94a285d20ade25f9a953f78c935f139309b526251
+          ARCHIVE_SHA256: cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a
         run: |
           version=$(sed -n 's/^ *toolchain: "\(.*\)"$/\1/p' workspace.blood)
           archive=blood-$version-linux-x86_64.tar.gz
