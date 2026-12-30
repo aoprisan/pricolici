@@ -20,9 +20,9 @@ An adaptive concurrency limiter library for Blood. Read DESIGN.md before changin
 
 ## Toolchain
 
-- Blood 0.0.27, pinned in `workspace.blood`. It is pre-alpha: don't trust memory for syntax or `std`
+- Blood 0.0.28, pinned in `workspace.blood`. It is pre-alpha: don't trust memory for syntax or `std`
   names.
-- Read `~/.blood/toolchains/v0.0.27/share/skill/SKILL.md` first, then `blood guide language`,
+- Read `~/.blood/toolchains/v0.0.28/share/skill/SKILL.md` first, then `blood guide language`,
   `ownership`, `testing`, `concurrency` and `packages`.
 - Look up signatures with `blood map --sig` before calling anything.
 - The library is in `core/`, the shared limiter in `tasks/`, the HTTP adapter in `http/`, and the simulator

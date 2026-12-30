@@ -34,7 +34,7 @@ simulation and from a real HTTP server on one machine, not from production traff
 
 ## Install
 
-For Blood 0.0.27. There are three packages, and each needs the ones before it. Put what you need in your
+For Blood 0.0.28. There are three packages, and each needs the ones before it. Put what you need in your
 `package.blood`, then run `blood pkg lock`.
 
 The limiter alone, which has no access to the host:
@@ -258,7 +258,7 @@ The pricolici is a shapeshifting undead wolf from Romanian folklore. Here, a ser
 
 ## Develop
 
-Needs Blood 0.0.27, Clang 16+ and [just](https://github.com/casey/just).
+Needs Blood 0.0.28, Clang 16+ and [just](https://github.com/casey/just).
 
 ```sh
 just          # every check
