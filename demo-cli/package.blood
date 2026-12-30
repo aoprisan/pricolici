@@ -1,7 +1,7 @@
 /// The program around `demo`. A package that others depend on, as `real` does on `demo`, can't have a `main`.
 Package {
     name: "demo_cli"
-    version: "0.2.2"
+    version: "0.2.3"
     entry: "demo_cli.main"
     caps: [.Env, .Stdio]
     deps: [Dep { name: "demo", caps: [.Env, .Stdio] }]
