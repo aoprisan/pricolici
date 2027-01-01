@@ -1,7 +1,7 @@
 /// The core of pricolici: an adaptive concurrency limiter with no I/O, clock or randomness.
 Package {
     name: "pricolici"
-    version: "0.2.3"
+    version: "0.2.4"
     caps: []
     test_deps: [Dep { name: "verify", source: .Blood }]
 }

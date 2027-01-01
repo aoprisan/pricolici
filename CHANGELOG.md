@@ -3,6 +3,10 @@
 Before 1.0, any release may change the API or the limiter's decisions. Each one names the Blood version it
 needs.
 
+## 0.2.4 (2027-01-01)
+
+For Blood 0.0.30. The library is the same as in 0.2.3.
+
 ## 0.2.3
 
 For Blood 0.0.28. The API and the limiter's decisions are the same as in 0.2.2.
